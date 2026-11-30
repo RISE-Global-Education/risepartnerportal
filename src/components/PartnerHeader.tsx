@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { startNavigationProgress } from "@/components/NavigationProgress";
 import type { Counselor } from "@/lib/types";
 
-const POC_OPTIONS = ["Shreyans", "Yash", "Prachi", "Arth", "Muskaan", "Nicki"];
+const POC_OPTIONS = ["Shreyans", "Yash", "Prachi", "Arth", "Muskaan", "Nicki", "Ellis"];
 
 // Mirrors generateSlug() in src/lib/counselors.ts — the URL is derived from the
 // company name, so renaming it must redirect to the new slug or the page 404s.
