@@ -48,6 +48,13 @@ export default function UnsubscribedClient({ secret }: { secret: string }) {
       const res = await fetch(`/api/unsubscribes?${params}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to load");
+      // The page we were on no longer exists (e.g. its last record was just
+      // removed): jump to the last page that has records instead of showing
+      // an empty table. Changing `page` re-runs this load.
+      if (data.rows.length === 0 && data.total > 0 && page > 1) {
+        setPage(Math.ceil(data.total / data.pageSize));
+        return;
+      }
       setRows(data.rows);
       setTotal(data.total);
       setPageSize(data.pageSize);
