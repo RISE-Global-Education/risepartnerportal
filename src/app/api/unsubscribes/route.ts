@@ -2,12 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { mutate } from "@/lib/lms-db";
 import { EMAIL_UNSUBSCRIBES as U } from "@/lib/supabase-schema";
 import { RISE_POC_OPTIONS } from "@/lib/rise-pocs";
+import {
+  EMAIL_RE,
+  MAX_IMPORT_ROWS,
+  validateRecord,
+  type UnsubscribeRecord,
+} from "@/lib/unsubscribe-import";
 
 // The no-send list is record-keeping only. Reads here are deliberately
 // uncached (mutate(), not query()) so a freshly added row shows up at once.
 
 const PAGE_SIZE = 50;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface Row {
   id: string;
@@ -87,6 +92,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  if (Array.isArray(body.records)) return bulkInsert(body.records);
+
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   if (!EMAIL_RE.test(email)) {
     return NextResponse.json({ error: "A valid email is required" }, { status: 400 });
@@ -109,6 +116,76 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "This email is already on the list" }, { status: 409 });
   }
   return NextResponse.json({ success: true, id: inserted[0].id });
+}
+
+// Bulk upload. Every record is re-validated here (the browser's preview is not
+// trusted); invalid ones are reported back, never inserted. Emails already on
+// the list, or repeated in the batch, are skipped via the unique index.
+async function bulkInsert(raw: unknown[]) {
+  if (raw.length === 0) {
+    return NextResponse.json({ error: "No records to add" }, { status: 400 });
+  }
+  if (raw.length > MAX_IMPORT_ROWS) {
+    return NextResponse.json(
+      { error: `Too many rows. The limit is ${MAX_IMPORT_ROWS} per upload` },
+      { status: 400 }
+    );
+  }
+
+  const seen = new Set<string>();
+  const valid: UnsubscribeRecord[] = [];
+  const invalid: { index: number; error: string }[] = [];
+  let duplicatesInFile = 0;
+  raw.forEach((item, index) => {
+    const { record, error } = validateRecord((item ?? {}) as Record<string, unknown>);
+    if (!record) invalid.push({ index, error: error || "Invalid row" });
+    else if (seen.has(record.email)) duplicatesInFile++;
+    else {
+      seen.add(record.email);
+      valid.push(record);
+    }
+  });
+
+  // All-or-nothing: one bad row rejects the whole upload.
+  if (invalid.length > 0) {
+    return NextResponse.json(
+      {
+        error: `${invalid.length} row(s) are missing required fields or invalid. Nothing was added`,
+        invalid,
+      },
+      { status: 400 }
+    );
+  }
+
+  let added = 0;
+  if (valid.length > 0) {
+    // POCs are passed as "Yash;Arth" strings: Postgres can't unnest a ragged
+    // array of arrays. They were validated above, so ';' can't appear in a name.
+    const inserted = await mutate<{ id: string }>(
+      `INSERT INTO ${U.table} (${U.email}, ${U.name}, ${U.companyName}, ${U.country}, ${U.risePoc})
+       SELECT t.email, t.name, t.company_name, t.country, string_to_array(t.poc, ';')
+       FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])
+         AS t(email, name, company_name, country, poc)
+       ON CONFLICT (lower(${U.email})) DO NOTHING
+       RETURNING ${U.id}::text AS id`,
+      [
+        valid.map((r) => r.email),
+        valid.map((r) => r.name),
+        valid.map((r) => r.companyName),
+        valid.map((r) => r.country),
+        valid.map((r) => r.risePoc.join(";")),
+      ]
+    );
+    added = inserted.length;
+  }
+
+  return NextResponse.json({
+    success: true,
+    added,
+    alreadyOnList: valid.length - added,
+    duplicatesInFile,
+    invalid,
+  });
 }
 
 export async function DELETE(request: NextRequest) {
