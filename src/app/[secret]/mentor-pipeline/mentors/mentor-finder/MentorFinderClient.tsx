@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { CompletedMentor } from "./page";
-import { MENTOR_RATE_PATTERN, MENTOR_RATE_HINT } from "@/lib/rate-format";
+import { useRouter } from "next/navigation";
+// Type-only: lib/mentors is server-only, so nothing from it may reach the browser.
+import type { Mentor } from "@/lib/mentors";
 
-const MENTOR_FIELDS: { label: string; get: (m: CompletedMentor) => string }[] = [
-  { label: "Mentor ID", get: (m) => m.mentorId },
+const MENTOR_FIELDS: { label: string; get: (m: Mentor) => string }[] = [
+  { label: "Mentor ID", get: (m) => m.mentorId ?? "" },
   { label: "Full Name", get: (m) => m.name },
   { label: "Email", get: (m) => m.email },
   { label: "Phone", get: (m) => m.phone ?? "" },
@@ -23,63 +24,105 @@ function tsvCell(value: string): string {
   return value.replace(/\r\n|\r|\n/g, " ").replace(/\t/g, " ").trim();
 }
 
-function mentorsToTSV(list: CompletedMentor[]): string {
+function mentorsToTSV(list: Mentor[]): string {
   const header = MENTOR_FIELDS.map((f) => f.label).join("\t");
   const rows = list.map((m) => MENTOR_FIELDS.map((f) => tsvCell(f.get(m))).join("\t"));
   return [header, ...rows].join("\n");
 }
 
-function DetailPopup({
+function StatusDialog({
   mentor,
   onClose,
-  onCopy,
-  onRateSaved,
+  onChanged,
 }: {
-  mentor: CompletedMentor;
+  mentor: Mentor;
   onClose: () => void;
-  onCopy: () => void;
-  onRateSaved: (recordId: string, newRate: string) => void;
+  onChanged: (profileId: string, active: boolean) => void;
 }) {
-  const [editingRate, setEditingRate] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const makeActive = !mentor.active;
 
-  function startEdit() {
-    setDraft(mentor.rate ?? "");
-    setError(null);
-    setEditingRate(true);
-  }
-
-  function cancelEdit() {
-    setEditingRate(false);
-    setError(null);
-  }
-
-  async function saveRate() {
-    if (!MENTOR_RATE_PATTERN.test(draft)) {
-      setError(MENTOR_RATE_HINT);
-      return;
-    }
+  async function confirm() {
     setSaving(true);
     setError(null);
     try {
-      const res = await fetch(`/api/mentor-finder/${mentor.recordId}`, {
+      const res = await fetch(`/api/mentor-finder/${mentor.profileId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rate: draft }),
+        body: JSON.stringify({ active: makeActive, reason }),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.error ?? "Failed to update rate");
-      onRateSaved(mentor.recordId, draft);
-      setEditingRate(false);
+      if (!res.ok) throw new Error(body.error ?? "Failed to change status");
+      onChanged(mentor.profileId, makeActive);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to update rate");
-    } finally {
+      setError(e instanceof Error ? e.message : "Failed to change status");
       setSaving(false);
     }
   }
 
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/30" onClick={saving ? undefined : onClose}>
+      <div
+        className="bg-white rounded-2xl shadow-xl p-6 w-full max-w-md mx-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 className="text-base font-semibold text-rise-black mb-2">
+          {makeActive ? "Mark as active?" : "Mark as inactive?"}
+        </h3>
+        <p className="text-sm text-rise-brown mb-4">
+          {makeActive
+            ? `${mentor.name} will move to the Active tab and can be suggested for new students again.`
+            : `${mentor.name} will move to the Inactive tab and will no longer be suggested for new students. Current students are not affected.`}
+        </p>
+        <label className="block text-xs text-rise-brown font-medium uppercase tracking-wide mb-1">
+          Reason (optional)
+        </label>
+        <textarea
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          maxLength={500}
+          rows={3}
+          disabled={saving}
+          placeholder={makeActive ? "e.g. Available again" : "e.g. Left the program"}
+          className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm text-rise-black focus:outline-none focus:ring-2 focus:ring-rise-green/40"
+        />
+        {error && <p className="mt-2 text-xs text-red-600">{error}</p>}
+        <div className="flex justify-end gap-2 mt-4">
+          <button
+            onClick={onClose}
+            disabled={saving}
+            className="px-3 py-1.5 text-xs font-medium text-rise-brown hover:text-rise-black transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={confirm}
+            disabled={saving}
+            className="px-3 py-1.5 text-xs font-semibold bg-rise-green text-white rounded-lg hover:bg-rise-green/90 transition-colors disabled:opacity-60"
+          >
+            {saving ? "Saving…" : makeActive ? "Mark active" : "Mark inactive"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DetailPopup({
+  mentor,
+  canChangeStatus,
+  onClose,
+  onCopy,
+  onChangeStatus,
+}: {
+  mentor: Mentor;
+  canChangeStatus: boolean;
+  onClose: () => void;
+  onCopy: () => void;
+  onChangeStatus: () => void;
+}) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onClick={onClose}>
       <div
@@ -87,14 +130,23 @@ function DetailPopup({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-4">
-          <h3 className="text-base font-semibold text-rise-black">Mentor Details</h3>
+          <div className="flex items-center gap-2">
+            <h3 className="text-base font-semibold text-rise-black">Mentor Details</h3>
+            <span
+              className={`px-2 py-0.5 text-[11px] font-medium rounded-full ${
+                mentor.active ? "bg-green-100 text-green-800" : "bg-gray-200 text-gray-600"
+              }`}
+            >
+              {mentor.active ? "Active" : "Inactive"}
+            </span>
+          </div>
           <div className="flex items-center gap-3">
-            {!editingRate && (
+            {canChangeStatus && (
               <button
-                onClick={startEdit}
+                onClick={onChangeStatus}
                 className="px-3 py-1.5 text-xs font-medium rounded-md border border-gray-200 text-rise-brown hover:border-gray-400 hover:text-rise-black transition-colors"
               >
-                Edit Rate
+                {mentor.active ? "Mark inactive" : "Mark active"}
               </button>
             )}
             <button
@@ -107,10 +159,16 @@ function DetailPopup({
           </div>
         </div>
 
+        {!mentor.hasDetails && (
+          <p className="mb-4 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            This mentor has no details record yet, so only their name, email and phone are available.
+          </p>
+        )}
+
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
           <div>
             <dt className="text-xs text-rise-brown font-medium uppercase tracking-wide mb-0.5">Mentor ID</dt>
-            <dd className="text-rise-black font-medium">{mentor.mentorId}</dd>
+            <dd className="text-rise-black font-medium">{mentor.mentorId ?? <span className="text-gray-300">—</span>}</dd>
           </div>
           <div>
             <dt className="text-xs text-rise-brown font-medium uppercase tracking-wide mb-0.5">Name</dt>
@@ -145,40 +203,9 @@ function DetailPopup({
             <dt className="text-xs text-rise-brown font-medium uppercase tracking-wide mb-0.5">University</dt>
             <dd className="text-rise-black">{mentor.university ?? <span className="text-gray-300">—</span>}</dd>
           </div>
-          <div className={editingRate ? "col-span-2" : undefined}>
+          <div>
             <dt className="text-xs text-rise-brown font-medium uppercase tracking-wide mb-0.5">Rate</dt>
-            {editingRate ? (
-              <div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    placeholder="e.g. 125 USD"
-                    disabled={saving}
-                    autoFocus
-                    className="flex-1 border border-gray-200 rounded-lg px-3 py-1.5 text-sm text-rise-black focus:outline-none focus:ring-2 focus:ring-rise-green/40"
-                  />
-                  <button
-                    onClick={saveRate}
-                    disabled={saving}
-                    className="px-3 py-1.5 text-xs font-semibold bg-rise-green text-white rounded-lg hover:bg-rise-green/90 transition-colors disabled:opacity-60"
-                  >
-                    {saving ? "Saving…" : "Save"}
-                  </button>
-                  <button
-                    onClick={cancelEdit}
-                    disabled={saving}
-                    className="px-3 py-1.5 text-xs font-medium text-rise-brown hover:text-rise-black transition-colors"
-                  >
-                    Cancel
-                  </button>
-                </div>
-                {error && <p className="mt-1.5 text-xs text-red-600">{error}</p>}
-              </div>
-            ) : (
-              <dd className="text-rise-black">{mentor.rate ?? <span className="text-gray-300">—</span>}</dd>
-            )}
+            <dd className="text-rise-black">{mentor.rate ?? <span className="text-gray-300">—</span>}</dd>
           </div>
           <div>
             <dt className="text-xs text-rise-brown font-medium uppercase tracking-wide mb-0.5">Interview Date</dt>
@@ -246,14 +273,32 @@ function HeaderCheckbox({
   );
 }
 
-export default function MentorFinderClient({ mentors: initialMentors }: { mentors: CompletedMentor[] }) {
-  const [mentors, setMentors] = useState(initialMentors);
+export default function MentorFinderClient({
+  mentors: initialMentors,
+  tab,
+  canChangeStatus,
+}: {
+  mentors: Mentor[];
+  tab: "active" | "inactive";
+  canChangeStatus: boolean;
+}) {
+  const router = useRouter();
+  // A mentor switched on this page is layered over the server's list rather than
+  // copied into state, so a refresh from the server is never fought by stale state.
+  const [movedOut, setMovedOut] = useState<Set<string>>(new Set());
+
   const [query, setQuery] = useState("");
   const [uniFilter, setUniFilter] = useState("");
   const [researchFilter, setResearchFilter] = useState("");
-  const [selected, setSelected] = useState<CompletedMentor | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [statusTargetId, setStatusTargetId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [toast, setToast] = useState<string | null>(null);
+
+  const mentors = initialMentors.filter((m) => !movedOut.has(m.profileId));
+
+  const selected = mentors.find((m) => m.profileId === selectedId) ?? null;
+  const statusTarget = mentors.find((m) => m.profileId === statusTargetId) ?? null;
 
   const universities = Array.from(new Set(mentors.map((m) => m.university).filter(Boolean) as string[])).sort();
 
@@ -271,14 +316,19 @@ export default function MentorFinderClient({ mentors: initialMentors }: { mentor
     return matchesSearch && matchesUni && matchesResearch;
   });
 
-  const allFilteredSelected = filtered.length > 0 && filtered.every((m) => selectedIds.has(m.recordId));
-  const someFilteredSelected = filtered.some((m) => selectedIds.has(m.recordId));
+  const allFilteredSelected = filtered.length > 0 && filtered.every((m) => selectedIds.has(m.profileId));
+  const someFilteredSelected = filtered.some((m) => selectedIds.has(m.profileId));
 
-  function toggleRow(recordId: string) {
+  function showToast(message: string) {
+    setToast(message);
+    setTimeout(() => setToast(null), 2500);
+  }
+
+  function toggleRow(profileId: string) {
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(recordId)) next.delete(recordId);
-      else next.add(recordId);
+      if (next.has(profileId)) next.delete(profileId);
+      else next.add(profileId);
       return next;
     });
   }
@@ -287,34 +337,41 @@ export default function MentorFinderClient({ mentors: initialMentors }: { mentor
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (allFilteredSelected) {
-        filtered.forEach((m) => next.delete(m.recordId));
+        filtered.forEach((m) => next.delete(m.profileId));
       } else {
-        filtered.forEach((m) => next.add(m.recordId));
+        filtered.forEach((m) => next.add(m.profileId));
       }
       return next;
     });
   }
 
-  async function copyMentors(list: CompletedMentor[]) {
+  async function copyMentors(list: Mentor[]) {
     if (list.length === 0) return;
     await navigator.clipboard.writeText(mentorsToTSV(list));
-    setToast(`Copied ${list.length} mentor${list.length !== 1 ? "s" : ""} to clipboard`);
-    setTimeout(() => setToast(null), 2500);
+    showToast(`Copied ${list.length} mentor${list.length !== 1 ? "s" : ""} to clipboard`);
   }
 
-  function handleRateSaved(recordId: string, newRate: string) {
-    setMentors((prev) => prev.map((m) => (m.recordId === recordId ? { ...m, rate: newRate } : m)));
-    setSelected((prev) => (prev && prev.recordId === recordId ? { ...prev, rate: newRate } : prev));
-    setToast("Rate updated");
-    setTimeout(() => setToast(null), 2500);
+  function handleStatusChanged(profileId: string, nowActive: boolean) {
+    const name = mentors.find((m) => m.profileId === profileId)?.name ?? "Mentor";
+    setMovedOut((prev) => new Set(prev).add(profileId));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.delete(profileId);
+      return next;
+    });
+    setStatusTargetId(null);
+    setSelectedId(null);
+    showToast(`${name} marked ${nowActive ? "active" : "inactive"}`);
+    // Re-read the server so the tab counts above update too.
+    router.refresh();
   }
 
-  const selectedMentors = mentors.filter((m) => selectedIds.has(m.recordId));
+  const selectedMentors = mentors.filter((m) => selectedIds.has(m.profileId));
 
   return (
     <div>
       {toast && (
-        <div className="fixed top-4 right-4 z-50 px-4 py-3 rounded-lg text-sm font-medium shadow-lg bg-green-100 text-green-800 border border-green-200">
+        <div className="fixed top-4 right-4 z-[70] px-4 py-3 rounded-lg text-sm font-medium shadow-lg bg-green-100 text-green-800 border border-green-200">
           {toast}
         </div>
       )}
@@ -322,9 +379,18 @@ export default function MentorFinderClient({ mentors: initialMentors }: { mentor
       {selected && (
         <DetailPopup
           mentor={selected}
-          onClose={() => setSelected(null)}
+          canChangeStatus={canChangeStatus}
+          onClose={() => setSelectedId(null)}
           onCopy={() => copyMentors([selected])}
-          onRateSaved={handleRateSaved}
+          onChangeStatus={() => setStatusTargetId(selected.profileId)}
+        />
+      )}
+
+      {statusTarget && (
+        <StatusDialog
+          mentor={statusTarget}
+          onClose={() => setStatusTargetId(null)}
+          onChanged={handleStatusChanged}
         />
       )}
 
@@ -404,22 +470,32 @@ export default function MentorFinderClient({ mentors: initialMentors }: { mentor
             {filtered.length === 0 ? (
               <tr>
                 <td colSpan={7} className="px-4 py-6 text-center text-rise-brown">
-                  No completed mentors found.
+                  No {tab} mentors found.
                 </td>
               </tr>
             ) : (
               filtered.map((m) => (
-                <tr key={m.recordId} className="hover:bg-gray-50 transition-colors">
+                <tr key={m.profileId} className="hover:bg-gray-50 transition-colors">
                   <td className="px-4 py-3">
                     <input
                       type="checkbox"
-                      checked={selectedIds.has(m.recordId)}
-                      onChange={() => toggleRow(m.recordId)}
+                      checked={selectedIds.has(m.profileId)}
+                      onChange={() => toggleRow(m.profileId)}
                       aria-label={`Select ${m.name}`}
                       className="w-4 h-4 rounded border-gray-300 text-rise-green focus:ring-rise-green"
                     />
                   </td>
-                  <td className="px-4 py-3 font-medium text-rise-black">{m.name}</td>
+                  <td className="px-4 py-3 font-medium text-rise-black">
+                    {m.name}
+                    {!m.hasDetails && (
+                      <span
+                        title="This mentor has no details record yet"
+                        className="ml-2 px-1.5 py-0.5 text-[10px] font-medium rounded bg-amber-100 text-amber-800"
+                      >
+                        No details
+                      </span>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-rise-brown">{m.university ?? <span className="text-gray-300">—</span>}</td>
                   <td className="px-4 py-3 text-rise-brown">{m.researchAreas ?? <span className="text-gray-300">—</span>}</td>
                   <td className="px-4 py-3 text-rise-brown">{m.rate ?? <span className="text-gray-300">—</span>}</td>
@@ -438,9 +514,17 @@ export default function MentorFinderClient({ mentors: initialMentors }: { mentor
                       <span className="text-gray-300">—</span>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-right">
+                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                    {canChangeStatus && (
+                      <button
+                        onClick={() => setStatusTargetId(m.profileId)}
+                        className="mr-3 text-xs font-medium text-rise-brown hover:text-rise-black transition-colors"
+                      >
+                        {m.active ? "Mark inactive" : "Mark active"}
+                      </button>
+                    )}
                     <button
-                      onClick={() => setSelected(m)}
+                      onClick={() => setSelectedId(m.profileId)}
                       className="text-rise-green hover:text-rise-green/70 transition-colors"
                       aria-label="View details"
                     >

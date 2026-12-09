@@ -86,6 +86,16 @@ The final mentor session has no `mentor_feedback` row — it files a structured 
 
 The progress modal is **partner-facing**, so `handoff_note_for_wc`, `extra_support`, `flagged_status` and `steps_taken_offtrack` are staff-only. They are left out of the SELECT lists entirely rather than filtered after the fact, so they cannot reach a counselor's browser by accident.
 
+### Mentor roster (Supabase)
+
+The Mentor Finder (`mentor-pipeline/mentors/mentor-finder`) reads the mentor roster from the LMS, not Airtable: `profiles` (role = mentor) LEFT JOIN `mentor_details`, in [mentors.ts](src/lib/mentors.ts). Airtable still serves the Mentor Interview pipeline (applicants, interviews, contracts), i.e. mentors before they have an LMS profile.
+
+- **Active / inactive** is `mentor_details.is_active` (default true; a mentor with no `mentor_details` row counts as active). The Finder has `active/` and `inactive/` tabs. Each change writes one row to `mentor_status_history` (who, why, when) in the same SQL statement as the flag, so both save or neither does. The DB view `active_mentors` is the single definition of "active" for the LMS's AI mentor mapping, which lives outside this repo. [scripts/add-mentor-status.sql](scripts/add-mentor-status.sql) creates all of this and was applied by hand.
+- **Who can change what** ([mentor-access.ts](src/lib/mentor-access.ts)): switching status is **Mentor Success only**; the admin (CEO) login can view but not switch. Editing a rate is Mentor Success or admin. The middleware skips `/api`, so `api/mentor-finder/[profileId]` checks the cookies itself, before any query.
+- **`mentor_details` also holds bank, passport and address columns.** `lms-schema.ts` lists only the columns the Finder shows and `mentors.ts` names every column; never `SELECT *` it.
+- Rate is a number plus a `currency` enum (USD / INR / GBP), shown as "125 USD". `interview_date` is read with `to_char` so no time zone can shift it a day. Resumes are Google Drive links stored in `resume_url`.
+- Known LMS data problems this code tolerates (flagged "No details" in the UI): mentor profiles with no `mentor_details` row; a `mentor_details` row whose profile is not a mentor.
+
 ### Counselor invoices (Supabase + Google Drive)
 
 The partner page has two tabs (`?tab=pipeline` and `?tab=invoices`), but the Invoices tab only exists for partners with a referral rate: the Counselor database's `Referral Amount` must be above 0 ([referral-rate.ts](src/lib/referral-rate.ts)). For partners at 0% or with no rate the tab bar is not shown at all (the page looks as it did before invoices), a link to `?tab=invoices` falls back to the pipeline, and no bills are created for them. Invoices live in `counselor_invoices` (created by [scripts/create-counselor-invoices.sql](scripts/create-counselor-invoices.sql), applied by hand), separate from the LMS `invoices` table, which holds mentor and writing coach bills and is reconciled by the LMS backend. A bill's `bill_id` is the counselor ID and the month its period ends in, e.g. `PR1126_November2026`: unique, needs no numbering, and is also the Drive file name. The whole format lives in [bill-id.ts](src/lib/bill-id.ts).

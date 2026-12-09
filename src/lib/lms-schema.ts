@@ -20,6 +20,18 @@ export const TABLES = {
   // review_feedback (the PM's note to the counselor) is deliberately not read —
   // the progress modal excludes it by design, not just in the UI filter.
   finalEvaluation: "final_evaluations",
+  mentorDetails: "mentor_details",
+  mentorStatusHistory: "mentor_status_history",
+} as const;
+
+/**
+ * "Active mentor" is defined once, in the database: a mentor profile whose
+ * mentor_details.is_active is true (a mentor with no mentor_details row counts
+ * as active). The AI mentor mapping reads this view, so the Finder's Active tab
+ * and the mapping cannot disagree.
+ */
+export const VIEWS = {
+  activeMentors: "active_mentors",
 } as const;
 
 export const PROGRAMS = {
@@ -36,6 +48,39 @@ export const PROGRAMS = {
 export const PROFILES = {
   id: "id", // uuid
   fullName: "full_name",
+  email: "email",
+  phone: "phone",
+  role: "role", // enum; "mentor" for the roster
+} as const;
+
+/**
+ * mentor_details, one row per mentor. Only the columns the Mentor Finder shows
+ * are listed. The same table also holds bank account, SWIFT, IFSC, passport,
+ * address and special-number columns: they are deliberately NOT here, so a
+ * query can never select them by accident. Never `SELECT *` this table.
+ */
+export const MENTOR_DETAILS = {
+  profileId: "profile_id", // uuid → profiles.id
+  mentorId: "mentor_id", // text, e.g. "MENTOR0904"; unique
+  rate: "rate", // numeric; the currency is a separate column
+  currency: "currency", // Currency_ENUM: USD | INR | GBP
+  university: "university",
+  education: "education",
+  researchInterest: "research_interest",
+  linkedinUrl: "linkedin_url",
+  interviewDate: "interview_date", // date
+  notes: "notes",
+  resumeUrl: "resume_url", // a Google Drive / Docs link
+  resumeFilename: "resume_filename",
+  isActive: "is_active", // boolean, default true
+} as const;
+
+/** One row per status change; rows are only ever inserted. */
+export const MENTOR_STATUS_HISTORY = {
+  profileId: "profile_id",
+  isActive: "is_active", // the status it was changed TO
+  changedBy: "changed_by",
+  reason: "reason",
 } as const;
 
 export const MEETINGS = {
