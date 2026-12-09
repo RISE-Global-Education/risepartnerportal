@@ -85,6 +85,16 @@ The final mentor session has no `mentor_feedback` row — it files a structured 
 
 The progress modal is **partner-facing**, so `handoff_note_for_wc`, `extra_support`, `flagged_status` and `steps_taken_offtrack` are staff-only. They are left out of the SELECT lists entirely rather than filtered after the fact, so they cannot reach a counselor's browser by accident.
 
+### Mentor roster (Supabase)
+
+The Mentor Finder (`mentor-pipeline/mentors/mentor-finder`) reads the mentor roster from the LMS, not Airtable: `profiles` (role = mentor) LEFT JOIN `mentor_details`, in [mentors.ts](src/lib/mentors.ts). Airtable still serves the Mentor Interview pipeline (applicants, interviews, contracts), i.e. mentors before they have an LMS profile.
+
+- **Active / inactive** is `mentor_details.is_active` (default true; a mentor with no `mentor_details` row counts as active). The Finder has `active/` and `inactive/` tabs. Each change writes one row to `mentor_status_history` (who, why, when) in the same SQL statement as the flag, so both save or neither does. The DB view `active_mentors` is the single definition of "active" for the LMS's AI mentor mapping, which lives outside this repo. [scripts/add-mentor-status.sql](scripts/add-mentor-status.sql) creates all of this and was applied by hand.
+- **Who can change what** ([mentor-access.ts](src/lib/mentor-access.ts)): switching status is **Mentor Success only**; the admin (CEO) login can view but not switch. Editing a rate is Mentor Success or admin. The middleware skips `/api`, so `api/mentor-finder/[profileId]` checks the cookies itself, before any query.
+- **`mentor_details` also holds bank, passport and address columns.** `lms-schema.ts` lists only the columns the Finder shows and `mentors.ts` names every column; never `SELECT *` it.
+- Rate is a number plus a `currency` enum (USD / INR / GBP), shown as "125 USD". `interview_date` is read with `to_char` so no time zone can shift it a day. Resumes are Google Drive links stored in `resume_url`.
+- Known LMS data problems this code tolerates (flagged "No details" in the UI): mentor profiles with no `mentor_details` row; a `mentor_details` row whose profile is not a mentor.
+
 ### Other integrations
 
 - **Cal.com** (`src/app/api/calcom/`) — booking data (`CALCOM_API_KEY`).
