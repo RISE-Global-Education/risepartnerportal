@@ -34,6 +34,9 @@ function safeRevalidate(tag: string): void {
   }
 }
 
+// Waits before each retry after a 429. The last one outlasts Airtable's 30s block.
+const RATE_LIMIT_RETRY_DELAYS_MS = [1000, 3000, 10000, 31000];
+
 export async function fetchAllRecordsUncached(
   baseId: string,
   tableId: string,
@@ -65,12 +68,26 @@ export async function fetchAllRecordsUncached(
     }
 
     const url = `${BASE_URL}/${baseId}/${tableId}?${params.toString()}`;
-    const res = await fetch(url, {
+    let res = await fetch(url, {
       headers: {
         Authorization: `Bearer ${AIRTABLE_TOKEN}`,
       },
       cache: "no-store",
     });
+
+    // Airtable allows ~5 requests/second per base. Past that it answers 429 and
+    // blocks the base for about 30 seconds, so wait and retry rather than fail.
+    for (const waitMs of RATE_LIMIT_RETRY_DELAYS_MS) {
+      if (res.status !== 429) break;
+      console.warn(`[Airtable] Rate limited on ${baseId}/${tableId} — retrying in ${waitMs / 1000}s`);
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      res = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${AIRTABLE_TOKEN}`,
+        },
+        cache: "no-store",
+      });
+    }
 
     if (!res.ok) {
       const error = await res.text();

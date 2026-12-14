@@ -89,16 +89,19 @@ async function getDiscoveryTableUncached(): Promise<{
 // Everything the dashboard shows, computed once per period and cached. Only this
 // small result is stored, so it can never hit the 2MB limit however many leads
 // there are.
-export const getDashboardAnalytics = unstable_cache(
+const getDashboardAnalyticsCached = unstable_cache(
   async (period: string): Promise<AnalyticsData> => {
-    const [{ discoveryCalls, leads }, applications, counselorRecords, counselors, brochureDownloads] =
-      await Promise.all([
-        getDiscoveryTableUncached(),
-        getAllApplications(),
-        getAllCounselorRecords(),
-        getAllCounselors(),
-        getAllBrochureDownloads(),
-      ]);
+    // Airtable allows ~5 requests/second per base, and the three big Student
+    // Pipeline tables are many pages each. Reading them one after another keeps
+    // the request rate down; fetching them together tripped Airtable's rate limit.
+    // The Counselor DB is a different base, so it can run alongside.
+    const counselorsPromise = getAllCounselors();
+    counselorsPromise.catch(() => {}); // awaited below; avoids an unhandled rejection if an earlier step throws first
+    const { discoveryCalls, leads } = await getDiscoveryTableUncached();
+    const applications = await getAllApplications();
+    const counselorRecords = await getAllCounselorRecords();
+    const brochureDownloads = await getAllBrochureDownloads();
+    const counselors = await counselorsPromise;
 
     const counselorNameMap = new Map<string, string>();
     for (const c of counselors) counselorNameMap.set(c.counselorId, c.companyName);
@@ -108,6 +111,24 @@ export const getDashboardAnalytics = unstable_cache(
   ["dashboard-analytics"],
   { revalidate: 300 }
 );
+
+// The last successful result per period, kept in memory (per server instance,
+// best effort). If a refresh fails, for example Airtable is still rate limiting
+// after the retries, show these numbers instead of an error page.
+const lastGoodAnalytics = new Map<string, AnalyticsData>();
+
+export async function getDashboardAnalytics(period: string): Promise<AnalyticsData> {
+  try {
+    const result = await getDashboardAnalyticsCached(period);
+    lastGoodAnalytics.set(period, result);
+    return result;
+  } catch (err) {
+    const previous = lastGoodAnalytics.get(period);
+    if (!previous) throw err;
+    console.warn("[Dashboard] Refresh failed, showing the last good numbers:", err);
+    return previous;
+  }
+}
 
 export async function getAllBrochureDownloads(): Promise<BrochureDownloadRecord[]> {
   // Only the "Date" field is fetched — keeps the cached payload well under
