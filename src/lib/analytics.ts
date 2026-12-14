@@ -1,4 +1,6 @@
-import { fetchAllRecords, getField } from "./airtable";
+import { unstable_cache } from "next/cache";
+import { fetchAllRecords, fetchAllRecordsUncached, getField } from "./airtable";
+import { getAllCounselors } from "./counselors";
 import type { FunnelStage } from "./types";
 
 const STUDENT_PIPELINE_BASE = "appyvj8Xh10kGWbJN";
@@ -49,42 +51,80 @@ export interface CounselorRecord {
 
 // --- Fetchers ---
 
-export async function getAllDiscoveryCalls(): Promise<DiscoveryCallRecord[]> {
-  const records = await fetchAllRecords(STUDENT_PIPELINE_BASE, DISCOVERY_CALL_TABLE, {
-    fields: ["Created", "Consultation Date", "Student Application Form", "Last Modified", "Notes"],
+// The Parent Discovery Call table feeds both the discovery-call and the leads
+// analytics. Its raw records are over unstable_cache's 2MB item limit (and grow
+// daily), so they can't be cached: an over-limit item is never stored and the
+// page was left with an old cached copy missing recent leads. They are fetched
+// uncached here and reduced to small analytics by getDashboardAnalytics, which
+// is what gets cached.
+async function getDiscoveryTableUncached(): Promise<{
+  discoveryCalls: DiscoveryCallRecord[];
+  leads: LeadRecord[];
+}> {
+  const records = await fetchAllRecordsUncached(STUDENT_PIPELINE_BASE, DISCOVERY_CALL_TABLE, {
+    fields: [
+      "Created", "Consultation Date", "Student Application Form", "Last Modified", "Notes",
+      "Student Name", "Student Email ID",
+    ],
   });
 
-  return records.map((r) => ({
-    id: r.id,
-    createdDate: getField<string>(r, "Created") || r.createdTime,
-    consultationDate: getField<string>(r, "Consultation Date") || null,
-    applicationFormStatus: getField<string>(r, "Student Application Form") || null,
-    notes: getField<string>(r, "Notes") || null,
-    lastModified: getField<string>(r, "Last Modified") || r.createdTime,
-  }));
+  return {
+    discoveryCalls: records.map((r) => ({
+      id: r.id,
+      createdDate: getField<string>(r, "Created") || r.createdTime,
+      consultationDate: getField<string>(r, "Consultation Date") || null,
+      applicationFormStatus: getField<string>(r, "Student Application Form") || null,
+      notes: getField<string>(r, "Notes") || null,
+      lastModified: getField<string>(r, "Last Modified") || r.createdTime,
+    })),
+    leads: records.map((r) => ({
+      id: r.id,
+      name: getField<string>(r, "Student Name") || "Unknown",
+      email: (getField<string>(r, "Student Email ID") || "").toLowerCase(),
+      createdDate: getField<string>(r, "Created") || r.createdTime,
+    })),
+  };
 }
 
-export async function getAllLeads(): Promise<LeadRecord[]> {
-  const records = await fetchAllRecords(STUDENT_PIPELINE_BASE, DISCOVERY_CALL_TABLE, {
-    fields: ["Student Name", "Student Email ID", "Created"],
-  });
+// Everything the dashboard shows, computed once per period and cached. Only this
+// small result is stored, so it can never hit the 2MB limit however many leads
+// there are.
+export const getDashboardAnalytics = unstable_cache(
+  async (period: string): Promise<AnalyticsData> => {
+    const [{ discoveryCalls, leads }, applications, counselorRecords, counselors, brochureDownloads] =
+      await Promise.all([
+        getDiscoveryTableUncached(),
+        getAllApplications(),
+        getAllCounselorRecords(),
+        getAllCounselors(),
+        getAllBrochureDownloads(),
+      ]);
 
-  return records.map((r) => ({
-    id: r.id,
-    name: getField<string>(r, "Student Name") || "Unknown",
-    email: (getField<string>(r, "Student Email ID") || "").toLowerCase(),
-    createdDate: getField<string>(r, "Created") || r.createdTime,
-  }));
-}
+    const counselorNameMap = new Map<string, string>();
+    for (const c of counselors) counselorNameMap.set(c.counselorId, c.companyName);
+
+    return computeAnalytics(leads, applications, counselorRecords, counselorNameMap, period, discoveryCalls, brochureDownloads);
+  },
+  ["dashboard-analytics"],
+  { revalidate: 300 }
+);
 
 export async function getAllBrochureDownloads(): Promise<BrochureDownloadRecord[]> {
-  // Only record id/createdTime are used below (both metadata, unaffected by field
-  // selection) — fetching no fields keeps the cached payload well under unstable_cache's
-  // 2MB item limit, which an unfiltered fetch of this table was starting to exceed.
+  // Only the "Date" field is fetched — keeps the cached payload well under
+  // unstable_cache's 2MB item limit, which an unfiltered fetch of this table was
+  // starting to exceed.
+  //
+  // "Date" is the real download time. Airtable's own createdTime is when the row
+  // was inserted, which is wrong for backfilled rows (they would all pile onto the
+  // backfill day), so it is only the fallback for a row with no usable "Date".
   const records = await fetchAllRecords(STUDENT_PIPELINE_BASE, BROCHURE_DOWNLOADS_TABLE, {
-    fields: ["Type"],
+    fields: ["Date"],
   });
-  return records.map((r) => ({ id: r.id, date: r.createdTime }));
+  return records.map((r) => {
+    const raw = getField<string>(r, "Date");
+    const date = raw && !isNaN(new Date(raw).getTime()) ? new Date(raw).toISOString() : r.createdTime;
+    return { id: r.id, date };
+  });
 }
 
 function parseClientDate(raw: string | null): string | null {

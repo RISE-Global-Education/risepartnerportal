@@ -34,7 +34,7 @@ function safeRevalidate(tag: string): void {
   }
 }
 
-async function fetchAllRecordsUncached(
+export async function fetchAllRecordsUncached(
   baseId: string,
   tableId: string,
   options?: {
