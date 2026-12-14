@@ -1,6 +1,5 @@
 import { Suspense } from "react";
-import { getAllLeads, getAllApplications, getAllCounselorRecords, getAllDiscoveryCalls, getAllBrochureDownloads, computeAnalytics } from "@/lib/analytics";
-import { getAllCounselors } from "@/lib/counselors";
+import { getDashboardAnalytics } from "@/lib/analytics";
 import TimePeriodSelector from "@/components/dashboard/TimePeriodSelector";
 import FunnelOverviewCards from "@/components/dashboard/FunnelOverviewCards";
 import LeadsVsApplicationsChart from "@/components/dashboard/LeadsVsApplicationsChart";
@@ -19,22 +18,7 @@ export default async function DashboardPage({
 }) {
   const { period = "7d" } = await searchParams;
 
-  const [leads, applications, counselorRecords, counselors, discoveryCalls, brochureDownloads] = await Promise.all([
-    getAllLeads(),
-    getAllApplications(),
-    getAllCounselorRecords(),
-    getAllCounselors(),
-    getAllDiscoveryCalls(),
-    getAllBrochureDownloads(),
-  ]);
-
-  // Build counselorId → company name map
-  const counselorNameMap = new Map<string, string>();
-  for (const c of counselors) {
-    counselorNameMap.set(c.counselorId, c.companyName);
-  }
-
-  const analytics = computeAnalytics(leads, applications, counselorRecords, counselorNameMap, period, discoveryCalls, brochureDownloads);
+  const analytics = await getDashboardAnalytics(period);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
