@@ -31,7 +31,7 @@ export default async function DashboardPage({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-xl font-bold text-rise-black font-heading">Analytics Dashboard</h1>
           <Suspense>
-            <TimePeriodSelector rangeKey={range.key} from={range.from} to={range.to} today={resolveRange("all").to} />
+            <TimePeriodSelector rangeKey={range.key} from={range.from} to={range.to} today={resolveRange("all").to} min={analytics.leadsOverTime[0].date} />
           </Suspense>
         </div>
       </div>
