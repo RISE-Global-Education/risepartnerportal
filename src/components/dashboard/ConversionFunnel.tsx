@@ -1,41 +1,31 @@
-"use client";
+import { BarRows, ChartCard, EmptyChart, SERIES_COLORS } from "./chart-style";
 
-// Lead, Application, Client — matches the color used for each stage everywhere else on the dashboard.
-const COLORS = ["#f59e0b", "#3b82f6", "#10b981"];
+const STAGES: Record<string, { label: string; color: string; of?: string }> = {
+  Lead: { label: "Leads", color: SERIES_COLORS.Lead },
+  Application: { label: "Applications", color: SERIES_COLORS.Application, of: "leads applied" },
+  Client: { label: "Clients", color: SERIES_COLORS.Client, of: "applications became clients" },
+};
 
 export default function ConversionFunnel({
   data,
 }: {
   data: { stage: string; count: number; rate: number }[];
 }) {
-  const maxCount = Math.max(...data.map((d) => d.count), 1);
-
   return (
-    <div className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
-      <h3 className="text-sm font-semibold text-rise-black mb-4">Conversion Funnel</h3>
-      <div className="space-y-3">
-        {data.map((item, i) => {
-          const widthPct = Math.max((item.count / maxCount) * 100, 8);
-          return (
-            <div key={item.stage}>
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-sm font-medium text-rise-black">{item.stage}</span>
-                <span className="text-sm text-rise-brown">{item.count}</span>
-              </div>
-              <div className="w-full bg-gray-100 rounded-full h-8 relative">
-                <div
-                  className="h-8 rounded-full flex items-center justify-end pr-3 transition-all"
-                  style={{ width: `${widthPct}%`, backgroundColor: COLORS[i] }}
-                >
-                  {i > 0 && (
-                    <span className="text-xs font-medium text-white">{item.rate}%</span>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
+    <ChartCard title="Conversion funnel" hint="People who came in during these dates, and how far they have got so far">
+      {data.every((d) => d.count === 0) ? (
+        <EmptyChart>Nobody came in during these dates</EmptyChart>
+      ) : (
+        <BarRows
+          rows={data.map((d) => ({
+            label: STAGES[d.stage].label,
+            value: d.count,
+            valueText: d.count.toLocaleString("en-US"),
+            note: STAGES[d.stage].of && `${d.rate}% of ${STAGES[d.stage].of}`,
+            color: STAGES[d.stage].color,
+          }))}
+        />
+      )}
+    </ChartCard>
   );
 }

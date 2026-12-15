@@ -112,6 +112,10 @@ The partner page has two tabs (`?tab=pipeline` and `?tab=invoices`), but the Inv
 
 Env vars (none have defaults): `AIRTABLE_REFERRAL_BASE_ID`, `AIRTABLE_REFERRAL_TABLE_ID`; Drive: `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN` (needs `drive.readonly`), `GOOGLE_DRIVE_INVOICES_FOLDER_ID`, `INVOICES_RECONCILE_FROM` (ISO 8601); `CRON_WEBHOOK_SECRET`; paid email: `INVOICE_GMAIL_CLIENT_ID`, `INVOICE_GMAIL_CLIENT_SECRET`, `INVOICE_GMAIL_REFRESH_TOKEN`, `INVOICE_GMAIL_FROM`, `INVOICE_EMAILS_ENABLED` and optionally `INVOICE_EMAIL_TEST_TO`; the email link uses the existing `NEXT_PUBLIC_BASE_URL`. These names are deliberately distinct from the older `GOOGLE_CLIENT_ID/SECRET`, `GMAIL_REFRESH_TOKEN` and `GMAIL_FROM`, which keep serving `/api/send-email` unchanged.
 
+### Analytics dashboard dates
+
+The dashboard's range lives in the URL: `?period=all`, or `?from=YYYY-MM-DD&to=YYYY-MM-DD` (`from` alone is a single day); the default is the last 30 days. [date-range.ts](src/lib/date-range.ts) is the pure, tested source for parsing, IST day bounds, the comparison period and chart buckets (days, weeks or months by length). Every section follows the range except Counselor Activity, which is about today. A full Airtable read takes over a minute, so [analytics.ts](src/lib/analytics.ts) caches one gzipped copy of the data and computes any range from it in memory; don't go back to caching per range. The flow chart gets every day on record and scrolls, zooms and groups it in the browser ([chart-view.ts](src/lib/chart-view.ts), pure and tested); when it comes to rest it moves the page's URL to the dates it shows, so every section follows it.
+
 ### Other integrations
 
 - **Cal.com** (`src/app/api/calcom/`) — booking data (`CALCOM_API_KEY`).

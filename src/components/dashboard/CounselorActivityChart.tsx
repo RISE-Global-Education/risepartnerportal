@@ -1,5 +1,7 @@
 "use client";
 
+import { ChartCard } from "./chart-style";
+
 function formatDate(dateStr: string): string {
   if (!dateStr) return "Never";
   return new Date(dateStr).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -24,50 +26,49 @@ export default function CounselorActivityChart({
   const cold = data.filter((d) => !d.isActive);
 
   return (
-    <div className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
-      <h3 className="text-sm font-semibold text-rise-black mb-4">Counselor Activity</h3>
+    <ChartCard title="Counselor activity" hint="As of today, for all time. Not affected by the dates above.">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
-          <p className="text-xs font-medium text-emerald-700 uppercase tracking-wide mb-2">
+          <p className="text-sm font-medium text-emerald-700 mb-2">
             Active ({active.length})
           </p>
-          <div className="space-y-1.5 max-h-56 overflow-y-auto">
+          <div className="space-y-1.5 max-h-[28rem] overflow-y-auto">
             {active.length === 0 ? (
-              <p className="text-xs text-rise-brown">No active counselors</p>
+              <p className="text-sm text-rise-brown">No active counselors</p>
             ) : (
               active.map((c) => (
-                <div key={c.name} className="flex items-center justify-between bg-emerald-50 rounded-lg px-3 py-2">
+                <div key={c.name} className="flex items-center justify-between gap-2 bg-emerald-50 rounded-lg px-3 py-2">
                   <div>
                     <span className="text-sm font-medium text-rise-black">{c.name}</span>
-                    <span className="text-xs text-rise-brown ml-2">{c.totalStudents} students</span>
+                    <span className="text-sm text-rise-brown ml-2">{c.totalStudents} {c.totalStudents === 1 ? "student" : "students"}</span>
                   </div>
-                  <span className="text-xs text-emerald-600">{daysSince(c.lastReferralDate)}d ago</span>
+                  <span className="text-sm text-emerald-700 whitespace-nowrap">{daysSince(c.lastReferralDate)}d ago</span>
                 </div>
               ))
             )}
           </div>
         </div>
         <div>
-          <p className="text-xs font-medium text-red-600 uppercase tracking-wide mb-2">
+          <p className="text-sm font-medium text-red-700 mb-2">
             Cold / 60+ days ({cold.length})
           </p>
-          <div className="space-y-1.5 max-h-56 overflow-y-auto">
+          <div className="space-y-1.5 max-h-[28rem] overflow-y-auto">
             {cold.length === 0 ? (
-              <p className="text-xs text-rise-brown">All counselors active</p>
+              <p className="text-sm text-rise-brown">All counselors active</p>
             ) : (
               cold.map((c) => (
-                <div key={c.name} className="flex items-center justify-between bg-red-50 rounded-lg px-3 py-2">
+                <div key={c.name} className="flex items-center justify-between gap-2 bg-red-50 rounded-lg px-3 py-2">
                   <div>
                     <span className="text-sm font-medium text-rise-black">{c.name}</span>
-                    <span className="text-xs text-rise-brown ml-2">{c.totalStudents} students</span>
+                    <span className="text-sm text-rise-brown ml-2">{c.totalStudents} {c.totalStudents === 1 ? "student" : "students"}</span>
                   </div>
-                  <span className="text-xs text-red-500">{formatDate(c.lastReferralDate)}</span>
+                  <span className="text-sm text-red-700 whitespace-nowrap">{formatDate(c.lastReferralDate)}</span>
                 </div>
               ))
             )}
           </div>
         </div>
       </div>
-    </div>
+    </ChartCard>
   );
 }
