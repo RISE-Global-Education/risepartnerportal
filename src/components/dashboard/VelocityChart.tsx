@@ -1,32 +1,24 @@
-"use client";
+import { BarRows, ChartCard, SERIES_COLORS } from "./chart-style";
 
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from "recharts";
-
-// Amber for the leg starting at Lead, green for the leg ending at Client — bookends the journey.
-const COLORS = ["#f59e0b", "#10b981"];
+// Each leg takes the color of the stage it ends at.
+const COLORS = [SERIES_COLORS.Application, SERIES_COLORS.Client];
 
 export default function VelocityChart({
   data,
 }: {
-  data: { label: string; avgDays: number }[];
+  data: { label: string; avgDays: number | null; count: number }[];
 }) {
   return (
-    <div className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
-      <h3 className="text-sm font-semibold text-rise-black mb-4">Average Time Between Stages</h3>
-      <div className="h-52">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={data} layout="vertical" margin={{ left: 140, right: 20, top: 5, bottom: 5 }}>
-            <XAxis type="number" tick={{ fontSize: 12 }} unit=" days" />
-            <YAxis type="category" dataKey="label" tick={{ fontSize: 12 }} width={135} />
-            <Tooltip formatter={(value) => [`${value} days`, "Average"]} />
-            <Bar dataKey="avgDays" radius={[0, 4, 4, 0]}>
-              {data.map((_, index) => (
-                <Cell key={index} fill={COLORS[index % COLORS.length]} />
-              ))}
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
-    </div>
+    <ChartCard title="Average time between stages" hint="For people who reached the later stage during these dates">
+      <BarRows
+        rows={data.map((d, i) => ({
+          label: d.label,
+          value: d.avgDays ?? 0,
+          valueText: d.avgDays === null ? "No data" : `${d.avgDays} ${d.avgDays === 1 ? "day" : "days"}`,
+          note: d.count > 0 ? `Based on ${d.count.toLocaleString("en-US")} ${d.count === 1 ? "person" : "people"}` : undefined,
+          color: COLORS[i],
+        }))}
+      />
+    </ChartCard>
   );
 }

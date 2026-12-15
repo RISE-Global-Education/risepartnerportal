@@ -1,6 +1,8 @@
+import { gunzipSync, gzipSync } from "node:zlib";
 import { unstable_cache } from "next/cache";
 import { fetchAllRecords, fetchAllRecordsUncached, getField } from "./airtable";
 import { getAllCounselors } from "./counselors";
+import { bucketOf, bucketsBetween, granularityFor, istDay, resolveRange, type Granularity } from "./date-range";
 import type { FunnelStage } from "./types";
 
 const STUDENT_PIPELINE_BASE = "appyvj8Xh10kGWbJN";
@@ -13,19 +15,13 @@ const BROCHURE_DOWNLOADS_TABLE = "tblRIS5zx51SYpkhB";
 
 export interface DiscoveryCallRecord {
   id: string;
-  createdDate: string; // ISO
-  consultationDate: string | null; // ISO
-  applicationFormStatus: string | null; // "Form Sent" | "Don't Send" | "Drop" | null
-  notes: string | null;
-  lastModified: string; // ISO
-}
-
-export interface LeadRecord {
-  id: string;
-  name: string;
   email: string;
   createdDate: string; // ISO
+  consultationDate: string | null; // ISO
 }
+
+// Every discovery call is a lead; this is the part the lead numbers need.
+export type LeadRecord = Pick<DiscoveryCallRecord, "id" | "email" | "createdDate">;
 
 export interface ApplicationRecord {
   id: string;
@@ -53,81 +49,107 @@ export interface CounselorRecord {
 
 // The Parent Discovery Call table feeds both the discovery-call and the leads
 // analytics. Its raw records are over unstable_cache's 2MB item limit (and grow
-// daily), so they can't be cached: an over-limit item is never stored and the
-// page was left with an old cached copy missing recent leads. They are fetched
-// uncached here and reduced to small analytics by getDashboardAnalytics, which
-// is what gets cached.
-async function getDiscoveryTableUncached(): Promise<{
-  discoveryCalls: DiscoveryCallRecord[];
-  leads: LeadRecord[];
-}> {
+// daily), so they can't be cached as they are: an over-limit item is never stored
+// and the page was left with an old cached copy missing recent leads. They are
+// fetched uncached here, and cached only in the packed form below.
+async function getDiscoveryTableUncached(): Promise<DiscoveryCallRecord[]> {
   const records = await fetchAllRecordsUncached(STUDENT_PIPELINE_BASE, DISCOVERY_CALL_TABLE, {
-    fields: [
-      "Created", "Consultation Date", "Student Application Form", "Last Modified", "Notes",
-      "Student Name", "Student Email ID",
-    ],
+    fields: ["Created", "Consultation Date", "Student Email ID"],
   });
 
-  return {
-    discoveryCalls: records.map((r) => ({
-      id: r.id,
-      createdDate: getField<string>(r, "Created") || r.createdTime,
-      consultationDate: getField<string>(r, "Consultation Date") || null,
-      applicationFormStatus: getField<string>(r, "Student Application Form") || null,
-      notes: getField<string>(r, "Notes") || null,
-      lastModified: getField<string>(r, "Last Modified") || r.createdTime,
-    })),
-    leads: records.map((r) => ({
-      id: r.id,
-      name: getField<string>(r, "Student Name") || "Unknown",
-      email: (getField<string>(r, "Student Email ID") || "").toLowerCase(),
-      createdDate: getField<string>(r, "Created") || r.createdTime,
-    })),
-  };
+  return records.map((r) => ({
+    id: r.id,
+    email: (getField<string>(r, "Student Email ID") || "").toLowerCase(),
+    createdDate: getField<string>(r, "Created") || r.createdTime,
+    consultationDate: getField<string>(r, "Consultation Date") || null,
+  }));
 }
 
-// Everything the dashboard shows, computed once per period and cached. Only this
-// small result is stored, so it can never hit the 2MB limit however many leads
-// there are.
-const getDashboardAnalyticsCached = unstable_cache(
-  async (period: string): Promise<AnalyticsData> => {
+interface DashboardData {
+  discoveryCalls: DiscoveryCallRecord[];
+  applications: ApplicationRecord[];
+  counselorRecords: CounselorRecord[];
+  brochureDownloads: BrochureDownloadRecord[];
+  counselorNames: [string, string][]; // counselor ID, company name
+}
+
+const CACHE_ITEM_LIMIT = 2 * 1024 * 1024;
+
+// Reading every table takes about a minute, so the data is cached once and any
+// date range is computed from it in memory. Caching results per range instead
+// would mean that wait for every new range someone picks. It is gzipped to stay
+// under the 2MB limit; after the first load, refreshes happen in the background.
+const getPackedDashboardData = unstable_cache(
+  async (): Promise<string> => {
     // Airtable allows ~5 requests/second per base, and the three big Student
     // Pipeline tables are many pages each. Reading them one after another keeps
     // the request rate down; fetching them together tripped Airtable's rate limit.
     // The Counselor DB is a different base, so it can run alongside.
     const counselorsPromise = getAllCounselors();
     counselorsPromise.catch(() => {}); // awaited below; avoids an unhandled rejection if an earlier step throws first
-    const { discoveryCalls, leads } = await getDiscoveryTableUncached();
+    const discoveryCalls = await getDiscoveryTableUncached();
     const applications = await getAllApplications();
     const counselorRecords = await getAllCounselorRecords();
     const brochureDownloads = await getAllBrochureDownloads();
     const counselors = await counselorsPromise;
 
-    const counselorNameMap = new Map<string, string>();
-    for (const c of counselors) counselorNameMap.set(c.counselorId, c.companyName);
-
-    return computeAnalytics(leads, applications, counselorRecords, counselorNameMap, period, discoveryCalls, brochureDownloads);
+    const data: DashboardData = {
+      discoveryCalls,
+      applications,
+      counselorRecords,
+      brochureDownloads,
+      counselorNames: counselors.map((c) => [c.counselorId, c.companyName]),
+    };
+    const packed = gzipSync(JSON.stringify(data)).toString("base64");
+    if (packed.length > CACHE_ITEM_LIMIT * 0.8) {
+      console.warn(`[Dashboard] Packed data is ${packed.length} bytes, close to the ${CACHE_ITEM_LIMIT} byte cache limit`);
+    }
+    return packed;
   },
-  ["dashboard-analytics"],
+  ["dashboard-data-v1"], // bump when DashboardData changes shape
   { revalidate: 300 }
 );
 
-// The last successful result per period, kept in memory (per server instance,
-// best effort). If a refresh fails, for example Airtable is still rate limiting
-// after the retries, show these numbers instead of an error page.
-const lastGoodAnalytics = new Map<string, AnalyticsData>();
+// The last successful read, kept in memory (per server instance, best effort).
+// If a refresh fails, for example Airtable is still rate limiting after the
+// retries, show these numbers instead of an error page.
+let lastGoodData: string | null = null;
+let readInFlight: Promise<string> | null = null;
+// Unpacked once per refresh, not per request. Treat it as read-only.
+let unpacked: { packed: string; data: DashboardData } | null = null;
 
-export async function getDashboardAnalytics(period: string): Promise<AnalyticsData> {
+async function getDashboardData(): Promise<DashboardData> {
+  let packed: string;
   try {
-    const result = await getDashboardAnalyticsCached(period);
-    lastGoodAnalytics.set(period, result);
-    return result;
+    // Requests that arrive during the slow first read share it.
+    readInFlight ??= getPackedDashboardData().finally(() => {
+      readInFlight = null;
+    });
+    packed = await readInFlight;
+    lastGoodData = packed;
   } catch (err) {
-    const previous = lastGoodAnalytics.get(period);
-    if (!previous) throw err;
+    if (!lastGoodData) throw err;
     console.warn("[Dashboard] Refresh failed, showing the last good numbers:", err);
-    return previous;
+    packed = lastGoodData;
   }
+  if (unpacked?.packed !== packed) {
+    unpacked = { packed, data: JSON.parse(gunzipSync(Buffer.from(packed, "base64")).toString("utf8")) };
+  }
+  return unpacked.data;
+}
+
+/** `period` is a range key from date-range.ts. */
+export async function getDashboardAnalytics(period: string): Promise<AnalyticsData> {
+  const data = await getDashboardData();
+  return computeAnalytics(
+    data.discoveryCalls,
+    data.applications,
+    data.counselorRecords,
+    new Map(data.counselorNames),
+    period,
+    data.discoveryCalls,
+    data.brochureDownloads
+  );
 }
 
 export async function getAllBrochureDownloads(): Promise<BrochureDownloadRecord[]> {
@@ -202,11 +224,6 @@ function getStageFromFollowUp(status: string | null): FunnelStage {
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000; // UTC+5:30
 
-function toIST(dateStr: string): Date {
-  const utc = new Date(dateStr).getTime();
-  return new Date(utc + IST_OFFSET_MS);
-}
-
 function daysAgo(days: number): Date {
   // Midnight IST today, expressed as UTC
   const nowIST = new Date(Date.now() + IST_OFFSET_MS);
@@ -215,34 +232,9 @@ function daysAgo(days: number): Date {
   return new Date(nowIST.getTime() - IST_OFFSET_MS);
 }
 
-function periodToDays(period: string): number | null {
-  if (period === "7d") return 7;
-  if (period === "30d") return 30;
-  if (period === "90d") return 90;
-  return null; // "all"
-}
-
-function isInPeriod(dateStr: string, periodStart: Date | null): boolean {
-  if (!periodStart) return true;
-  return new Date(dateStr) >= periodStart;
-}
-
 function daysBetween(d1: string, d2: string): number {
   const ms = Math.abs(new Date(d2).getTime() - new Date(d1).getTime());
   return ms / (1000 * 60 * 60 * 24);
-}
-
-function toDateKey(dateStr: string): string {
-  const ist = toIST(dateStr);
-  return ist.toISOString().split("T")[0];
-}
-
-function toWeekKey(dateStr: string): string {
-  const ist = toIST(dateStr);
-  const day = ist.getUTCDay();
-  const diff = ist.getUTCDate() - day + (day === 0 ? -6 : 1);
-  ist.setUTCDate(diff);
-  return ist.toISOString().split("T")[0];
 }
 
 // --- Compute analytics ---
@@ -253,15 +245,16 @@ export interface AnalyticsData {
   stageCountsPrevious: Record<FunnelStage, number>;
 
   // Section 2: Flow over time
+  granularity: Granularity; // what one point in discoveryLeadsOverTime covers
+  // Every day on record, whatever the range, so the chart can scroll and zoom by itself.
   leadsOverTime: { date: string; leads: number; applications: number; brochureDownloads: number; clients: number }[];
-  stageEntriesOverTime: { date: string; Lead: number; Application: number }[];
 
   // Section 3: Conversion & drop-off
   conversionFunnel: { stage: string; count: number; rate: number }[];
   dropOffs: { stage: string; count: number }[];
 
   // Section 4: Velocity
-  velocity: { label: string; avgDays: number }[];
+  velocity: { label: string; avgDays: number | null; count: number }[]; // null when nobody moved in the range
 
   // Section 5: Counselor insights
   topCounselors: { name: string; total: number; Lead: number; Application: number; Client: number }[];
@@ -281,9 +274,16 @@ export function computeAnalytics(
   discoveryCalls: DiscoveryCallRecord[] = [],
   brochureDownloads: BrochureDownloadRecord[] = []
 ): AnalyticsData {
-  const days = periodToDays(period);
-  const periodStart = days ? daysAgo(days) : null;
-  const prevPeriodStart = days ? daysAgo(days * 2) : null;
+  const range = resolveRange(period);
+  const inRange = (dateStr: string) => {
+    const ms = new Date(dateStr).getTime();
+    return (range.startMs === null || ms >= range.startMs) && ms < range.endMs;
+  };
+  const inPrevious = (dateStr: string) => {
+    if (range.startMs === null || range.prevStartMs === null) return false;
+    const ms = new Date(dateStr).getTime();
+    return ms >= range.prevStartMs && ms < range.startMs;
+  };
 
   // Deduplicate: applications take priority over discovery calls
   const applicationEmails = new Set(applications.map((a) => a.email).filter(Boolean));
@@ -295,8 +295,8 @@ export function computeAnalytics(
 
   // Leads
   for (const lead of uniqueLeads) {
-    if (isInPeriod(lead.createdDate, periodStart)) stageCounts.Lead++;
-    if (prevPeriodStart && isInPeriod(lead.createdDate, prevPeriodStart) && !isInPeriod(lead.createdDate, periodStart)) {
+    if (inRange(lead.createdDate)) stageCounts.Lead++;
+    if (inPrevious(lead.createdDate)) {
       stageCountsPrevious.Lead++;
     }
   }
@@ -308,92 +308,60 @@ export function computeAnalytics(
     const stage = getStageFromFollowUp(app.followUpStatus);
     if (stage === "Client") {
       if (!app.clientDate) continue;
-      if (isInPeriod(app.clientDate, periodStart)) stageCounts.Client++;
-      if (prevPeriodStart && isInPeriod(app.clientDate, prevPeriodStart) && !isInPeriod(app.clientDate, periodStart)) {
+      if (inRange(app.clientDate)) stageCounts.Client++;
+      if (inPrevious(app.clientDate)) {
         stageCountsPrevious.Client++;
       }
     } else {
-      if (isInPeriod(app.lastModified, periodStart)) stageCounts[stage]++;
-      if (prevPeriodStart && isInPeriod(app.lastModified, prevPeriodStart) && !isInPeriod(app.lastModified, periodStart)) {
+      if (inRange(app.lastModified)) stageCounts[stage]++;
+      if (inPrevious(app.lastModified)) {
         stageCountsPrevious[stage]++;
       }
     }
   }
 
-  // --- TIME SERIES: Leads vs Applications ---
-  const useWeekly = days === null || days > 30;
-  const keyFn = useWeekly ? toWeekKey : toDateKey;
+  // --- TIME SERIES ---
+  const clientDates = applications
+    .filter((a) => a.followUpStatus === "Client" && a.clientDate)
+    .map((a) => a.clientDate as string);
+  const series = {
+    leads: leads.map((l) => l.createdDate),
+    applications: applications.map((a) => a.createdDate),
+    brochureDownloads: brochureDownloads.map((d) => d.date),
+    clients: clientDates,
+  };
 
-  const leadsTimeMap = new Map<string, { leads: number; applications: number; brochureDownloads: number; clients: number }>();
+  // History starts at the first record. Years before 2015 are typos; one would
+  // otherwise stretch the axis back by centuries.
+  const today = resolveRange("all").to;
+  const firstDay =
+    Object.values(series).flat()
+      .map((d) => istDay(new Date(d).getTime()))
+      .reduce((min, d) => (d >= "2015-01-01" && d < min ? d : min), today);
+  const chartFrom = range.from ?? firstDay;
+  const granularity = granularityFor(chartFrom, range.to);
 
-  for (const lead of leads) {
-    if (!isInPeriod(lead.createdDate, periodStart)) continue;
-    const key = keyFn(lead.createdDate);
-    const entry = leadsTimeMap.get(key) || { leads: 0, applications: 0, brochureDownloads: 0, clients: 0 };
-    entry.leads++;
-    leadsTimeMap.set(key, entry);
+  const days = new Map(
+    bucketsBetween(firstDay, today, "day").map((date) => [
+      date,
+      { date, leads: 0, applications: 0, brochureDownloads: 0, clients: 0 },
+    ])
+  );
+  for (const name of Object.keys(series) as (keyof typeof series)[]) {
+    for (const date of series[name]) {
+      const day = days.get(istDay(new Date(date).getTime()));
+      if (day) day[name]++;
+    }
   }
-
-  for (const app of applications) {
-    if (!isInPeriod(app.createdDate, periodStart)) continue;
-    const key = keyFn(app.createdDate);
-    const entry = leadsTimeMap.get(key) || { leads: 0, applications: 0, brochureDownloads: 0, clients: 0 };
-    entry.applications++;
-    leadsTimeMap.set(key, entry);
-  }
-
-  for (const dl of brochureDownloads) {
-    if (!isInPeriod(dl.date, periodStart)) continue;
-    const key = keyFn(dl.date);
-    const entry = leadsTimeMap.get(key) || { leads: 0, applications: 0, brochureDownloads: 0, clients: 0 };
-    entry.brochureDownloads++;
-    leadsTimeMap.set(key, entry);
-  }
-
-  for (const app of applications) {
-    if (app.followUpStatus !== "Client" || !app.clientDate) continue;
-    if (!isInPeriod(app.clientDate, periodStart)) continue;
-    const key = keyFn(app.clientDate);
-    const entry = leadsTimeMap.get(key) || { leads: 0, applications: 0, brochureDownloads: 0, clients: 0 };
-    entry.clients++;
-    leadsTimeMap.set(key, entry);
-  }
-
-  const leadsOverTime = Array.from(leadsTimeMap.entries())
-    .map(([date, counts]) => ({ date, ...counts }))
-    .sort((a, b) => a.date.localeCompare(b.date));
-
-  // --- TIME SERIES: Stage entries ---
-  const stageTimeMap = new Map<string, { Lead: number; Application: number }>();
-
-  for (const lead of uniqueLeads) {
-    if (!isInPeriod(lead.createdDate, periodStart)) continue;
-    const key = keyFn(lead.createdDate);
-    const entry = stageTimeMap.get(key) || { Lead: 0, Application: 0 };
-    entry.Lead++;
-    stageTimeMap.set(key, entry);
-  }
-
-  for (const app of applications) {
-    if (app.followUpStatus === "Drop") continue;
-    const stage = getStageFromFollowUp(app.followUpStatus);
-    if (stage === "Client") continue;
-    const dateToUse = app.createdDate;
-    if (!isInPeriod(dateToUse, periodStart)) continue;
-    const key = keyFn(dateToUse);
-    const entry = stageTimeMap.get(key) || { Lead: 0, Application: 0 };
-    entry[stage]++;
-    stageTimeMap.set(key, entry);
-  }
-
-  const stageEntriesOverTime = Array.from(stageTimeMap.entries())
-    .map(([date, counts]) => ({ date, ...counts }))
-    .sort((a, b) => a.date.localeCompare(b.date));
+  const leadsOverTime = Array.from(days.values());
 
   // --- CONVERSION FUNNEL ---
-  const totalLeads = uniqueLeads.length + applications.length;
-  const totalApplications = applications.filter((a) => a.followUpStatus !== "Drop").length;
-  const totalClients = applications.filter(
+  // Follows the people who came in during the range, and how far they have got so far.
+  const rangeLeads = uniqueLeads.filter((l) => inRange(l.createdDate));
+  const rangeApplications = applications.filter((a) => inRange(a.createdDate));
+  const totalLeads = rangeLeads.length + rangeApplications.length;
+  const totalApplications = rangeApplications.filter((a) => a.followUpStatus !== "Drop").length;
+  const totalClients = rangeApplications.filter(
     (a) => CLIENT_STATUSES.has(a.followUpStatus)
   ).length;
 
@@ -406,12 +374,12 @@ export function computeAnalytics(
   // --- DROP-OFF ANALYSIS ---
   const dropByStage: Record<string, number> = {
     Lead: 0,
-    Application: applications.filter((a) => a.followUpStatus === "Drop").length,
+    Application: rangeApplications.filter((a) => a.followUpStatus === "Drop").length,
   };
 
   // Leads who never applied (not in applications table and older than 30 days)
   const thirtyDaysAgo = daysAgo(30);
-  for (const lead of uniqueLeads) {
+  for (const lead of rangeLeads) {
     if (new Date(lead.createdDate) < thirtyDaysAgo) {
       dropByStage["Lead"]++;
     }
@@ -436,23 +404,27 @@ export function computeAnalytics(
 
     // Lead → Application
     const leadDate = leadDateMap.get(app.email);
-    if (leadDate) {
+    if (leadDate && inRange(app.createdDate)) {
       const d = daysBetween(leadDate, app.createdDate);
       if (d >= 0 && d < 365) leadToAppDays.push(d);
     }
 
     // Application → Client
-    if (CLIENT_STATUSES.has(app.followUpStatus)) {
+    // Without a Client Date there is no telling when they joined, so those only count in all time.
+    if (
+      CLIENT_STATUSES.has(app.followUpStatus) &&
+      (app.clientDate ? inRange(app.clientDate) : range.startMs === null)
+    ) {
       const d = daysBetween(app.createdDate, app.lastModified);
       if (d >= 0 && d < 365) appToClientDays.push(d);
     }
   }
 
-  const avg = (arr: number[]) => arr.length > 0 ? Math.round(arr.reduce((s, v) => s + v, 0) / arr.length) : 0;
+  const avg = (arr: number[]) => arr.length > 0 ? Math.round(arr.reduce((s, v) => s + v, 0) / arr.length) : null;
 
   const velocity = [
-    { label: "Lead → Application", avgDays: avg(leadToAppDays) },
-    { label: "Application → Client", avgDays: avg(appToClientDays) },
+    { label: "Lead → Application", avgDays: avg(leadToAppDays), count: leadToAppDays.length },
+    { label: "Application → Client", avgDays: avg(appToClientDays), count: appToClientDays.length },
   ];
 
   // --- COUNSELOR INSIGHTS ---
@@ -461,7 +433,8 @@ export function computeAnalytics(
   const leadById = new Map(leads.map((l) => [l.id, l]));
 
   const counselorStatsMap = new Map<string, {
-    total: number;
+    total: number; // in the range, like the stage counts
+    allTimeTotal: number;
     Lead: number;
     Application: number;
     Client: number;
@@ -471,15 +444,18 @@ export function computeAnalytics(
   for (const cr of counselorRecords) {
     if (!cr.counselorId) continue;
     const stats = counselorStatsMap.get(cr.counselorId) || {
-      total: 0, Lead: 0, Application: 0, Client: 0, latestDate: "",
+      total: 0, allTimeTotal: 0, Lead: 0, Application: 0, Client: 0, latestDate: "",
     };
 
     for (const appId of cr.applicationIds) {
       const app = appById.get(appId);
       if (!app || app.followUpStatus === "Drop") continue;
       const stage = getStageFromFollowUp(app.followUpStatus);
-      stats[stage]++;
-      stats.total++;
+      stats.allTimeTotal++;
+      if (inRange(app.createdDate)) {
+        stats[stage]++;
+        stats.total++;
+      }
       if (app.createdDate > stats.latestDate) stats.latestDate = app.createdDate;
     }
 
@@ -488,8 +464,11 @@ export function computeAnalytics(
       if (!lead) continue;
       // Only count as Lead if not already in applications
       if (!applicationEmails.has(lead.email)) {
-        stats.Lead++;
-        stats.total++;
+        stats.allTimeTotal++;
+        if (inRange(lead.createdDate)) {
+          stats.Lead++;
+          stats.total++;
+        }
         if (lead.createdDate > stats.latestDate) stats.latestDate = lead.createdDate;
       }
     }
@@ -500,38 +479,44 @@ export function computeAnalytics(
   const topCounselors = Array.from(counselorStatsMap.entries())
     .map(([counselorId, stats]) => ({
       name: counselorNameMap.get(counselorId) || counselorId,
-      ...stats,
+      total: stats.total,
+      Lead: stats.Lead,
+      Application: stats.Application,
+      Client: stats.Client,
     }))
     .filter((c) => c.total > 0)
     .sort((a, b) => b.total - a.total)
     .slice(0, 10);
 
+  // Active or cold is about today, so this ignores the range.
   const sixtyDaysAgo = daysAgo(60);
   const counselorActivity = Array.from(counselorStatsMap.entries())
     .map(([counselorId, stats]) => ({
       name: counselorNameMap.get(counselorId) || counselorId,
       lastReferralDate: stats.latestDate,
-      totalStudents: stats.total,
+      totalStudents: stats.allTimeTotal,
       isActive: stats.latestDate ? new Date(stats.latestDate) >= sixtyDaysAgo : false,
     }))
     .filter((c) => c.totalStudents > 0)
     .sort((a, b) => b.lastReferralDate.localeCompare(a.lastReferralDate));
 
   // --- DISCOVERY CALL ANALYTICS ---
-  const discoveryLeadsMap = new Map<string, number>();
+  const discoveryLeadsMap = new Map<string, number>(
+    bucketsBetween(chartFrom, range.to, granularity).map((date) => [date, 0])
+  );
   let discoveryTotalLeads = 0;
   let discoveryTotalConsultations = 0;
 
   for (const dc of discoveryCalls) {
     // Leads created in period
-    if (isInPeriod(dc.createdDate, periodStart)) {
-      const key = keyFn(dc.createdDate);
+    if (inRange(dc.createdDate)) {
+      const key = bucketOf(istDay(new Date(dc.createdDate).getTime()), granularity);
       discoveryLeadsMap.set(key, (discoveryLeadsMap.get(key) || 0) + 1);
       discoveryTotalLeads++;
     }
 
     // Consultations that happened in period (by consultationDate)
-    if (dc.consultationDate && isInPeriod(dc.consultationDate, periodStart)) {
+    if (dc.consultationDate && inRange(dc.consultationDate)) {
       discoveryTotalConsultations++;
     }
   }
@@ -548,7 +533,7 @@ export function computeAnalytics(
     stageCounts,
     stageCountsPrevious,
     leadsOverTime,
-    stageEntriesOverTime,
+    granularity,
     conversionFunnel,
     dropOffs,
     velocity,

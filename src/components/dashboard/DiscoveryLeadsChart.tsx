@@ -1,25 +1,19 @@
 "use client";
 
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
+import type { Granularity } from "@/lib/date-range";
+import { ChartCard, SERIES_COLORS } from "./chart-style";
+import TimeBarChart from "./TimeBarChart";
 
 export default function DiscoveryLeadsChart({
   data,
+  granularity,
 }: {
   data: { date: string; count: number }[];
+  granularity: Granularity;
 }) {
   return (
-    <div className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
-      <h3 className="text-sm font-semibold text-rise-black mb-4">Discovery Leads Created Over Time</h3>
-      <div className="h-64">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={data} margin={{ left: 0, right: 10, top: 5, bottom: 5 }}>
-            <XAxis dataKey="date" tick={{ fontSize: 11 }} tickFormatter={(v) => v.slice(5)} />
-            <YAxis tick={{ fontSize: 12 }} allowDecimals={false} />
-            <Tooltip labelFormatter={(v) => `Date: ${v}`} />
-            <Bar dataKey="count" fill="#f59e0b" radius={[4, 4, 0, 0]} name="Leads" />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
-    </div>
+    <ChartCard title={`Discovery leads created per ${granularity}`}>
+      <TimeBarChart data={data} dataKey="count" name="leads" color={SERIES_COLORS.Lead} granularity={granularity} />
+    </ChartCard>
   );
 }

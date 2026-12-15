@@ -1,52 +1,38 @@
-"use client";
+import { BarRows, ChartCard, EmptyChart, SERIES_COLORS } from "./chart-style";
 
-import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from "recharts";
-
-// Lead, Application — matches the color used for each stage everywhere else on the dashboard.
-const COLORS = ["#f59e0b", "#3b82f6"];
+const STAGES: Record<string, { label: string; note: string; color: string }> = {
+  Lead: {
+    label: "Leads who never applied",
+    note: "Counted once 30 days pass without an application",
+    color: SERIES_COLORS.Lead,
+  },
+  Application: {
+    label: "Applications dropped",
+    note: "Follow-up status is Drop",
+    color: SERIES_COLORS.Application,
+  },
+};
 
 export default function DropOffChart({
   data,
 }: {
   data: { stage: string; count: number }[];
 }) {
-  const total = data.reduce((sum, d) => sum + d.count, 0);
-
-  if (total === 0) {
-    return (
-      <div className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
-        <h3 className="text-sm font-semibold text-rise-black mb-4">Drop-off Analysis</h3>
-        <p className="text-sm text-rise-brown py-8 text-center">No drop-offs recorded</p>
-      </div>
-    );
-  }
-
   return (
-    <div className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
-      <h3 className="text-sm font-semibold text-rise-black mb-4">Drop-off Analysis</h3>
-      <div className="h-64">
-        <ResponsiveContainer width="100%" height="100%">
-          <PieChart>
-            <Pie
-              data={data}
-              dataKey="count"
-              nameKey="stage"
-              cx="50%"
-              cy="50%"
-              outerRadius={80}
-              innerRadius={40}
-              label={({ name, value }) => `${name}: ${value}`}
-              labelLine={false}
-            >
-              {data.map((_, index) => (
-                <Cell key={index} fill={COLORS[index % COLORS.length]} />
-              ))}
-            </Pie>
-            <Tooltip />
-            <Legend />
-          </PieChart>
-        </ResponsiveContainer>
-      </div>
-    </div>
+    <ChartCard title="Drop-off" hint="People who came in during these dates and were lost">
+      {data.length === 0 ? (
+        <EmptyChart>No drop-offs for these dates. Leads only count as lost after 30 days.</EmptyChart>
+      ) : (
+        <BarRows
+          rows={data.map((d) => ({
+            label: STAGES[d.stage].label,
+            value: d.count,
+            valueText: d.count.toLocaleString("en-US"),
+            note: STAGES[d.stage].note,
+            color: STAGES[d.stage].color,
+          }))}
+        />
+      )}
+    </ChartCard>
   );
 }
