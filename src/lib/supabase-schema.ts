@@ -103,6 +103,20 @@ export const COUNSELOR_INVOICES = {
   paidEmailSentAt: "paid_email_sent_at", // set once the "invoice is paid" email has gone out
 } as const;
 
+// One row per program whose school counselor outreach has been sent
+// (scripts/create-school-counselor-outreach.sql). No row means not sent yet.
+export const SCHOOL_COUNSELOR_OUTREACH = {
+  table: "school_counselor_outreach",
+  programId: "program_id", // programs.id, unique
+  pocName: "poc_name",
+  pocDesignation: "poc_designation",
+  pocEmail: "poc_email",
+  assignedTo: "assigned_to", // Nicki | Muskaan: whose inbox the sequence went out from
+  outreachStatus: "outreach_status", // Pending | In Progress | Completed, set by Make's callback
+  sentAt: "sent_at",
+  statusUpdatedAt: "status_updated_at",
+} as const;
+
 export const COUNSELOR_CONVERSATIONS = {
   table: "counselor_conversations",
   id: "id",

@@ -1,0 +1,460 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import type { OutreachLead } from "@/lib/school-outreach";
+import {
+  OUTREACH_ASSIGNEES,
+  OUTREACH_STATUSES,
+  POC_MAX_LENGTH,
+  sendBlockReason,
+  type OutreachAssignee,
+  type OutreachStatus,
+  type PocDetails,
+} from "@/lib/school-outreach-rules";
+
+const STATUS_STYLES: Record<OutreachStatus, string> = {
+  Pending: "bg-amber-100 text-amber-700",
+  "In Progress": "bg-blue-100 text-blue-700",
+  Completed: "bg-green-100 text-green-700",
+};
+
+// Narrow columns shrink to their content (w-px + nowrap) so the spare width
+// goes to School instead of being spread between every column.
+const TH = "px-3 py-3 font-medium text-rise-brown whitespace-nowrap";
+const TD = "px-3 py-2.5";
+const FIT = "w-px whitespace-nowrap";
+
+const PILL = "px-3 py-1.5 text-xs font-medium rounded-lg transition-colors";
+const PILL_ACTIVE = "bg-rise-green text-white";
+const PILL_IDLE = "bg-gray-100 text-rise-brown hover:bg-gray-200";
+
+const SENDING_OFF = "Sending is not set up yet (the Make webhook is not configured).";
+
+function formatDate(iso: string | null): string {
+  if (!iso) return "—";
+  return new Date(iso).toLocaleDateString("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function FilterPills<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: readonly T[];
+  value: T | "all";
+  onChange: (value: T | "all") => void;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-sm text-rise-brown">{label}:</span>
+      <div className="flex gap-1.5">
+        {(["all", ...options] as (T | "all")[]).map((opt) => (
+          <button
+            key={opt}
+            type="button"
+            onClick={() => onChange(opt)}
+            className={`${PILL} ${value === opt ? PILL_ACTIVE : PILL_IDLE}`}
+          >
+            {opt === "all" ? "All" : opt}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** One POC field: an input until the outreach is sent, then read-only text. */
+function PocField({
+  value,
+  onChange,
+  locked,
+  placeholder,
+  maxLength,
+  type = "text",
+  wide,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  locked: boolean;
+  placeholder: string;
+  maxLength: number;
+  type?: "text" | "email";
+  wide?: boolean;
+}) {
+  const width = wide ? "w-48" : "w-36";
+  if (locked) {
+    return (
+      <div title={value} className={`${width} px-2.5 py-1.5 text-xs text-rise-black truncate`}>
+        {value || "—"}
+      </div>
+    );
+  }
+  return (
+    <input
+      type={type}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      maxLength={maxLength}
+      aria-label={placeholder}
+      className={`${width} px-2.5 py-1.5 text-xs rounded-md border border-gray-200 bg-white text-rise-black placeholder:text-rise-brown/40 focus:border-rise-green focus:outline-none`}
+    />
+  );
+}
+
+function LeadRow({
+  lead,
+  poc,
+  onPocChange,
+  sendingEnabled,
+  onView,
+}: {
+  lead: OutreachLead;
+  /** What has been typed so far; kept by the parent so filtering does not lose it. */
+  poc: PocDetails;
+  onPocChange: (poc: PocDetails) => void;
+  sendingEnabled: boolean;
+  onView: () => void;
+}) {
+  const router = useRouter();
+  const [sending, setSending] = useState(false);
+  // Set as soon as Make accepts the lead, before the page data refreshes.
+  const [sentNow, setSentNow] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const sent = lead.sentAt !== null || sentNow;
+  const blocked = sendBlockReason({ ...poc, sent }) ?? (sendingEnabled ? null : SENDING_OFF);
+  const update = (field: keyof PocDetails) => (value: string) => {
+    setError(null);
+    onPocChange({ ...poc, [field]: value });
+  };
+
+  async function send() {
+    if (blocked || sending) return;
+    const confirmed = window.confirm(
+      `Start the outreach email sequence to ${poc.pocEmail.trim()} from ${lead.assignedTo}'s inbox?\n\nThis cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    setSending(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/school-outreach/${encodeURIComponent(lead.id)}/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(poc),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(data.error ?? "Sending failed. Try again.");
+        return;
+      }
+      setSentNow(true);
+      router.refresh();
+    } catch {
+      setError("Sending failed. Check your connection and try again.");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <tr className="border-b border-gray-50 hover:bg-rise-cream/40 transition-colors align-top">
+      <td className={`${TD} ${FIT} font-medium text-rise-black`}>{lead.studentName}</td>
+      <td className={`${TD} ${FIT} text-rise-brown`}>{lead.country || "—"}</td>
+      <td className={`${TD} ${FIT} text-rise-brown`}>{lead.city || "—"}</td>
+      <td className={`${TD} ${FIT} text-rise-brown`}>{lead.grade || "—"}</td>
+      <td className={`${TD} text-rise-brown min-w-48`}>{lead.school || "—"}</td>
+      <td className={`${TD} ${FIT}`}>
+        <PocField
+          value={poc.pocName}
+          onChange={update("pocName")}
+          locked={sent}
+          placeholder="Name"
+          maxLength={POC_MAX_LENGTH.name}
+        />
+      </td>
+      <td className={`${TD} ${FIT}`}>
+        <PocField
+          value={poc.pocDesignation}
+          onChange={update("pocDesignation")}
+          locked={sent}
+          placeholder="Designation"
+          maxLength={POC_MAX_LENGTH.designation}
+        />
+      </td>
+      <td className={`${TD} ${FIT}`}>
+        <PocField
+          value={poc.pocEmail}
+          onChange={update("pocEmail")}
+          locked={sent}
+          placeholder="Email"
+          maxLength={POC_MAX_LENGTH.email}
+          type="email"
+          wide
+        />
+        {error && <p className="mt-1 w-48 text-xs text-red-600 whitespace-normal">{error}</p>}
+      </td>
+      <td className={`${TD} ${FIT}`}>
+        <span className="px-2.5 py-1 text-xs bg-rise-green/10 text-rise-green rounded-md font-medium">
+          {lead.assignedTo}
+        </span>
+      </td>
+      <td className={`${TD} ${FIT}`}>
+        <span className={`px-2.5 py-1 text-xs font-medium rounded-md ${STATUS_STYLES[lead.status]}`}>
+          {lead.status}
+        </span>
+      </td>
+      <td className={`${TD} ${FIT}`}>
+        <div className="flex items-center gap-1.5">
+          {sent ? (
+            <span
+              title={lead.sentAt ? `Sent ${formatDate(lead.sentAt)}` : "Sent"}
+              className="px-3 py-1.5 text-xs font-medium text-rise-brown"
+            >
+              Sent
+            </span>
+          ) : (
+            // The wrapper carries the tooltip: a disabled button shows none.
+            <span title={blocked ?? undefined}>
+              <button
+                type="button"
+                onClick={send}
+                disabled={blocked !== null || sending}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-rise-green text-white hover:bg-rise-green/90 transition-colors disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed"
+              >
+                {sending ? "Sending…" : "Send"}
+              </button>
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onView}
+            className="px-3 py-1.5 text-xs font-medium bg-rise-green/10 text-rise-green rounded-lg hover:bg-rise-green/20 transition-colors"
+          >
+            View
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+function LeadDetails({ lead, onClose }: { lead: OutreachLead; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const rows: [string, string][] = [
+    ["Country", lead.country || "—"],
+    ["City", lead.city || "—"],
+    ["Grade", lead.grade || "—"],
+    ["School", lead.school || "—"],
+    ["Added to the LMS", formatDate(lead.addedAt)],
+    ["Assigned to", lead.assignedTo],
+    ["School counselor", lead.pocName || "—"],
+    ["Their designation", lead.pocDesignation || "—"],
+    ["Their email", lead.pocEmail || "—"],
+    ["Outreach sent", formatDate(lead.sentAt)],
+  ];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${lead.studentName} details`}
+        className="w-full max-w-md bg-white rounded-xl shadow-lg"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between px-5 py-4 border-b border-gray-100">
+          <div>
+            <h2 className="font-semibold text-rise-black">{lead.studentName}</h2>
+            <span
+              className={`inline-block mt-1.5 px-2.5 py-0.5 text-xs font-medium rounded-md ${STATUS_STYLES[lead.status]}`}
+            >
+              {lead.status}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="text-rise-brown hover:text-rise-black text-lg leading-none"
+          >
+            ×
+          </button>
+        </div>
+        <dl className="px-5 py-4 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2.5 text-sm">
+          {rows.map(([label, value]) => (
+            <div key={label} className="contents">
+              <dt className="text-rise-brown">{label}</dt>
+              <dd className="text-rise-black break-words">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </div>
+  );
+}
+
+export default function SchoolOutreachClient({
+  leads,
+  countries,
+  sendingEnabled,
+}: {
+  leads: OutreachLead[];
+  countries: string[];
+  sendingEnabled: boolean;
+}) {
+  const [query, setQuery] = useState("");
+  const [assignee, setAssignee] = useState<OutreachAssignee | "all">("all");
+  const [country, setCountry] = useState("all");
+  const [status, setStatus] = useState<OutreachStatus | "all">("all");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, PocDetails>>({});
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return leads.filter((l) => {
+      if (assignee !== "all" && l.assignedTo !== assignee) return false;
+      if (country !== "all" && l.country !== country) return false;
+      if (status !== "all" && l.status !== status) return false;
+      if (!q) return true;
+      return [l.studentName, l.school, l.pocName, l.city].some((v) =>
+        v.toLowerCase().includes(q)
+      );
+    });
+  }, [leads, query, assignee, country, status]);
+
+  // Looked up by ID so the details window shows refreshed data after a send.
+  const selected = selectedId ? leads.find((l) => l.id === selectedId) ?? null : null;
+
+  return (
+    <div>
+      <div className="relative mb-4">
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 20 20"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-rise-brown/60"
+        >
+          <circle cx="9" cy="9" r="6" />
+          <path d="m13.5 13.5 4 4" strokeLinecap="round" />
+        </svg>
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search by student, school, counselor, or city..."
+          className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-gray-200 focus:border-rise-green focus:outline-none bg-white text-rise-black placeholder:text-rise-brown/50"
+        />
+      </div>
+
+      <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
+        <p className="text-sm text-rise-brown pt-1.5">
+          {filtered.length} student{filtered.length !== 1 ? "s" : ""}
+        </p>
+        <div className="flex flex-col items-end gap-3">
+          <div className="flex flex-wrap items-center justify-end gap-6">
+            <FilterPills
+              label="Assigned To"
+              options={OUTREACH_ASSIGNEES}
+              value={assignee}
+              onChange={setAssignee}
+            />
+            <div className="flex items-center gap-2">
+              <span className="text-sm text-rise-brown">Country:</span>
+              <select
+                value={country}
+                onChange={(e) => setCountry(e.target.value)}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 bg-white text-rise-brown focus:outline-none focus:ring-2 focus:ring-rise-green/30"
+              >
+                <option value="all">All Countries</option>
+                {countries.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <FilterPills
+            label="Email Outreach Status"
+            options={OUTREACH_STATUSES}
+            value={status}
+            onChange={setStatus}
+          />
+        </div>
+      </div>
+
+      <div className="bg-white rounded-xl shadow-sm overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-gray-100 text-left">
+              <th className={`${TH} ${FIT}`}>Student</th>
+              <th className={`${TH} ${FIT}`}>Country</th>
+              <th className={`${TH} ${FIT}`}>City</th>
+              <th className={`${TH} ${FIT}`}>Grade</th>
+              <th className={TH}>School</th>
+              <th className={`${TH} ${FIT}`} title="The counselor at the student's school (POC)">
+                School Counselor
+              </th>
+              <th className={`${TH} ${FIT}`}>Designation</th>
+              <th className={`${TH} ${FIT}`}>Counselor Email</th>
+              <th className={`${TH} ${FIT}`}>Assigned To</th>
+              <th className={`${TH} ${FIT}`}>Outreach Status</th>
+              <th className={`${TH} ${FIT}`} />
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.map((lead) => (
+              <LeadRow
+                key={lead.id}
+                lead={lead}
+                poc={
+                  drafts[lead.id] ?? {
+                    pocName: lead.pocName,
+                    pocDesignation: lead.pocDesignation,
+                    pocEmail: lead.pocEmail,
+                  }
+                }
+                onPocChange={(poc) => setDrafts((prev) => ({ ...prev, [lead.id]: poc }))}
+                sendingEnabled={sendingEnabled}
+                onView={() => setSelectedId(lead.id)}
+              />
+            ))}
+            {filtered.length === 0 && (
+              <tr>
+                <td colSpan={11} className="px-5 py-10 text-center text-rise-brown">
+                  {leads.length === 0
+                    ? "No Direct students found."
+                    : "No students match the current filters."}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {selected && <LeadDetails lead={selected} onClose={() => setSelectedId(null)} />}
+    </div>
+  );
+}

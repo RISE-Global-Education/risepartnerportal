@@ -2,7 +2,13 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-export default function PartnersSubTabNav({ secret }: { secret: string }) {
+export default function PartnersSubTabNav({
+  secret,
+  isAdmin,
+}: {
+  secret: string;
+  isAdmin: boolean;
+}) {
   const pathname = usePathname();
   const base = `/${secret}/partners`;
 
@@ -10,6 +16,8 @@ export default function PartnersSubTabNav({ secret }: { secret: string }) {
     { label: "Search", href: `${base}/search` },
     { label: "Calls", href: `${base}/calls` },
     { label: "Unsubscribe List", href: `${base}/unsubscribed` },
+    // Admin (CEO) only; the page itself 404s for the team login too.
+    ...(isAdmin ? [{ label: "School Counselor Outreach", href: `${base}/school-outreach` }] : []),
   ];
 
   return (

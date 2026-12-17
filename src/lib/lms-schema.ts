@@ -22,6 +22,8 @@ export const TABLES = {
   finalEvaluation: "final_evaluations",
   mentorDetails: "mentor_details",
   mentorStatusHistory: "mentor_status_history",
+  studentDetails: "student_details",
+  parentDetails: "parent_details",
 } as const;
 
 /**
@@ -43,6 +45,28 @@ export const PROGRAMS = {
   // as Counselor ID in Airtable, and the safest link between the two systems.
   counselorId: "counselor_id",
   activeStudent: "active_student",
+  parentId: "parent_id", // uuid → profiles.id (the parent's own profile)
+  schoolName: "school_name",
+  createdAt: "created_at", // set to the migration date for programs that predate the LMS
+} as const;
+
+/**
+ * student_details, keyed by the student's profile. Only the columns the School
+ * Counselor Outreach tab shows are listed: the table also holds parent name,
+ * email and phone, which are deliberately not here. A few profiles have more
+ * than one row, so read it with LIMIT 1 per profile.
+ */
+export const STUDENT_DETAILS = {
+  profileId: "profile_id", // uuid → profiles.id
+  countryOfResidence: "country_of_residence",
+  currentGrade: "current_grade", // e.g. "Grade 11"
+  schoolName: "school_name",
+} as const;
+
+/** parent_details: the only place the LMS keeps a city, on the parent's profile. */
+export const PARENT_DETAILS = {
+  profileId: "profile_id", // uuid → profiles.id (the parent)
+  cityOfResidence: "city_of_residence",
 } as const;
 
 export const PROFILES = {
