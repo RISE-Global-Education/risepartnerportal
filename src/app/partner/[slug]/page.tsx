@@ -71,11 +71,11 @@ export default async function PartnerPage({
 
   const allStudents = isPipeline ? await getStudentsForCounselor(counselor.counselorId) : [];
 
-  // Some partners (Prep Zone) have several consultants: no students are shown
+  // Partners whose students have consultant emails: no students are shown
   // until a consultant email, or "admin" for everyone, is entered. The CEO view
   // always sees all. Filtering happens here on the server, so unmatched
   // students never reach the browser.
-  const needsConsultant = !isCeoView && requiresConsultantFilter(slug);
+  const needsConsultant = !isCeoView && requiresConsultantFilter(allStudents);
   const filtered = needsConsultant ? filterByConsultant(allStudents, consultant) : allStudents;
   const students = filtered ?? [];
   const funnelCounts = computeFunnelCounts(students);
