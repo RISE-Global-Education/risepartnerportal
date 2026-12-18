@@ -25,7 +25,7 @@ export interface Lead {
 }
 
 /**
- * One lead's emails as plain text: a blank line starts a new paragraph. The
+ * One lead's emails, each as simple HTML (see cleanHtml). The
  * admin can edit all of it before Send; it is saved with the lead and cannot
  * be changed afterwards.
  */
@@ -39,7 +39,7 @@ export interface EmailContent {
 }
 
 export const DEFAULT_GAP_DAYS: [number, number] = [3, 3];
-export const CONTENT_LIMITS = { subject: 200, email: 5000, minGapDays: 1, maxGapDays: 30 } as const;
+export const CONTENT_LIMITS = { subject: 200, email: 20000, minGapDays: 1, maxGapDays: 30 } as const;
 
 /** "Dr. Jane Doe" → "Jane"; "there" when no usable name was entered. */
 export function firstName(pocName: string): string {
@@ -59,7 +59,7 @@ export function defaultContent(sender: Sender, lead: Lead): EmailContent {
   const cal = sender.calLink;
 
   const email = (...paragraphs: string[]) =>
-    [`Hi ${firstName(lead.pocName)},`, ...paragraphs, `Best,\n${sender.name}`].join("\n\n");
+    cleanHtml(toHtml([`Hi ${firstName(lead.pocName)},`, ...paragraphs, `Best,\n${sender.name}`].join("\n\n")));
 
   return {
     subject: subject(lead.school),
@@ -98,10 +98,14 @@ export function parseContent(raw: unknown): { ok: true; value: EmailContent } | 
   if (title.length > CONTENT_LIMITS.subject) return bad(`The subject is over ${CONTENT_LIMITS.subject} characters.`);
 
   if (!Array.isArray(emails) || emails.length !== 3) return bad("All three emails are needed.");
-  const texts = emails.map((text) => (typeof text === "string" ? text.replace(/\r\n?/g, "\n").trim() : ""));
-  for (const [i, text] of texts.entries()) {
-    if (!text) return bad(`Email ${i + 1} is empty.`);
-    if (text.length > CONTENT_LIMITS.email) return bad(`Email ${i + 1} is over ${CONTENT_LIMITS.email} characters.`);
+  const texts: string[] = [];
+  for (const [i, email] of emails.entries()) {
+    const raw = typeof email === "string" ? email.trim() : "";
+    if (raw.length > CONTENT_LIMITS.email) return bad(`Email ${i + 1} is too long.`);
+    // Anything that is not already HTML is read as plain text.
+    const html = cleanHtml(raw.startsWith("<") || !raw ? raw : toHtml(raw));
+    if (!html.replace(/<[^>]*>|&nbsp;|\s/g, "")) return bad(`Email ${i + 1} is empty.`);
+    texts.push(html);
   }
 
   const { minGapDays: min, maxGapDays: max } = CONTENT_LIMITS;
@@ -132,13 +136,63 @@ function inline(text: string): string {
     .join("");
 }
 
-/** The HTML body of an email written as plain text. */
+/** Plain text as HTML: blank lines separate paragraphs, web addresses become links. */
 export function toHtml(text: string): string {
   return text
     .trim()
     .split(/\n\s*\n/)
     .map((paragraph) => `<p>${inline(paragraph).replace(/\n/g, "<br>")}</p>`)
-    .join("\n");
+    .join("");
+}
+
+/** A link's full address, or null if it is not a web or email address. */
+export function linkAddress(raw: string): string | null {
+  const value = raw.trim();
+  if (!value || /[\s<>"]/.test(value)) return null;
+  if (/^(https?:\/\/|mailto:)./i.test(value)) return value;
+  if (/^[^@/:]+@[^@/:]+\.[^@/:]+$/.test(value)) return `mailto:${value}`;
+  // "example.com/page" is a web address; "javascript:..." and plain words are not.
+  return /^[\w-]+(\.[\w-]+)+([/?#].*)?$/.test(value) ? `https://${value}` : null;
+}
+
+/** An opening link tag, or one of the formatting tags allowed in an email. */
+const ALLOWED_TAG = /(<\/?(?:p|br|strong|em|u|ul|ol|li|a)(?=[\s/>])[^<>]*>)/i;
+
+// Quotes are written one way only, so the editor's copy of a text matches ours.
+const escapeText = (text: string) =>
+  text.replace(/&quot;/g, '"').replace(/&(?!#?\w+;)/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * Keeps paragraphs, line breaks, bold, italic, underline, lists and web or
+ * email links, and nothing else: every kept tag is written out afresh without
+ * its attributes (a link keeps only its address), and anything else, tags
+ * included, is shown as text. What the admin's browser sends is never trusted.
+ */
+export function cleanHtml(html: string): string {
+  let openLinks = 0;
+  return html
+    .split(ALLOWED_TAG) // the odd parts are the allowed tags
+    .map((part, i) => {
+      if (i % 2 === 0) return escapeText(part);
+      const [, slash, name] = /^<(\/?)([a-z]+)/i.exec(part)!;
+      const tag = name.toLowerCase();
+      if (tag === "br") return "<br>";
+      // A numbered list may start part way: the one attribute worth keeping.
+      const start = tag === "ol" && !slash ? /\sstart="(\d{1,4})"/i.exec(part)?.[1] : undefined;
+      if (tag !== "a") return `<${slash}${tag}${start ? ` start="${start}"` : ""}>`;
+      if (slash) return openLinks && openLinks-- ? "</a>" : "";
+      const href = /\shref="([^"]*)"/i.exec(part)?.[1];
+      const address = href === undefined ? null : linkAddress(href.replace(/&amp;/g, "&"));
+      if (!address) return "";
+      openLinks++;
+      return `<a href="${escape(address)}">`;
+    })
+    .join("");
+}
+
+/** An email ready to send. Mail apps collapse an empty paragraph and pad list items. */
+export function mailHtml(html: string): string {
+  return cleanHtml(html).replace(/<p><\/p>/g, "<p><br></p>").replace(/<li><p>/g, '<li><p style="margin:0">');
 }
 
 // ---------------------------------------------------------------- raw email

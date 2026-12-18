@@ -5,9 +5,9 @@ import { createPortal } from "react-dom";
 import {
   CONTENT_LIMITS,
   parseContent,
-  toHtml,
   type EmailContent,
 } from "../../../../../supabase/functions/school-outreach/email";
+import RichEmailEditor from "./RichEmailEditor";
 
 const INPUT =
   "w-full px-3 py-2 text-sm rounded-lg border border-gray-200 bg-white text-rise-black focus:border-rise-green focus:outline-none disabled:bg-gray-50 disabled:text-rise-brown";
@@ -79,7 +79,6 @@ export default function EmailReviewDialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState(0);
-  const [preview, setPreview] = useState(false);
   const checked = parseContent(content);
   const problem = checked.ok ? null : checked.error;
   const locked = sending || sent;
@@ -212,43 +211,10 @@ export default function EmailReviewDialog({
           )}
         </div>
 
-        <div className="flex flex-col flex-1 min-h-64">
-          <div className="flex items-center justify-between mb-1.5">
-            <label htmlFor="review-message" className="text-sm text-rise-brown">
-              Message
-            </label>
-            <div className="flex p-0.5 rounded-lg bg-gray-100">
-              {[false, true].map((mode) => (
-                <button
-                  key={String(mode)}
-                  type="button"
-                  onClick={() => setPreview(mode)}
-                  aria-pressed={preview === mode}
-                  className={`px-3 py-1 text-xs font-medium rounded-md ${
-                    preview === mode ? "bg-white text-rise-black shadow-sm" : "text-rise-brown"
-                  }`}
-                >
-                  {mode ? "Preview" : "Edit"}
-                </button>
-              ))}
-            </div>
-          </div>
-          {preview ? (
-            // toHtml escapes everything typed; only the links it adds are markup.
-            <div
-              className="flex-1 overflow-y-auto px-4 py-3 text-sm leading-relaxed text-rise-black rounded-lg border border-gray-200 bg-gray-50 break-words [&_p]:mb-3 [&_a]:text-rise-green [&_a]:underline"
-              dangerouslySetInnerHTML={{ __html: toHtml(content.emails[tab]) }}
-            />
-          ) : (
-            <textarea
-              id="review-message"
-              value={content.emails[tab]}
-              maxLength={CONTENT_LIMITS.email}
-              onChange={(e) => setEmail(e.target.value)}
-              disabled={locked}
-              className={`${INPUT} flex-1 leading-relaxed resize-none`}
-            />
-          )}
+        <div className="flex flex-col flex-1 min-h-72">
+          <span className="mb-1.5 text-sm text-rise-brown">Message</span>
+          {/* One editor per email, so each keeps its own undo history. */}
+          <RichEmailEditor key={tab} value={content.emails[tab]} onChange={setEmail} disabled={locked} />
         </div>
 
         {isEdited(tab, content, base) && !locked && (

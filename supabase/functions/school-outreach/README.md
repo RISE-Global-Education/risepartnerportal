@@ -3,7 +3,7 @@
 Sends the School Counselor Outreach emails from Nicki's or Muskaan's Gmail.
 There are three emails, three business days apart by default, and the sequence stops when the counselor replies.
 
-At Send, the portal shows all three emails for the admin to edit (text, subject and the days between them). The approved copy is saved in `school_counselor_outreach.email_content` and cannot be changed afterwards. The base template never changes.
+At Send, the portal shows all three emails for the admin to edit (text with bold, italic, underline, lists and links, the subject and the days between them). Only that formatting is ever sent (`cleanHtml` in `email.ts`). The approved copy is saved in `school_counselor_outreach.email_content` and cannot be changed afterwards. The base template never changes.
 
 | File | What |
 |---|---|

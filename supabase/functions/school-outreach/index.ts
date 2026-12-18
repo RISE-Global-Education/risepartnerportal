@@ -14,7 +14,7 @@
 // OUTREACH_{NICKI,MUSKAAN}_FROM. SUPABASE_DB_URL is provided by Supabase.
 
 import postgres from "npm:postgres@3.4.5";
-import { defaultContent, parseContent, rawEmail, SENDERS, toHtml, type Assignee, type EmailContent } from "./email.ts";
+import { defaultContent, parseContent, mailHtml, rawEmail, SENDERS, type Assignee, type EmailContent } from "./email.ts";
 import { Gmail, GmailError } from "./gmail.ts";
 import { decide, nextSendAt } from "./sequence.ts";
 
@@ -165,7 +165,7 @@ async function processLead(lead: Lead & { thread_id: string }, inbox: Inbox, now
         from: inbox.from,
         to: lead.poc_email,
         subject: `Re: ${content.subject}`,
-        html: toHtml(content.emails[decision.step - 1]),
+        html: mailHtml(content.emails[decision.step - 1]),
         inReplyTo: decision.inReplyTo,
         references: decision.references,
       });
@@ -260,7 +260,7 @@ async function sendFirst(programId: string): Promise<FirstResult> {
   let content: EmailContent;
   try {
     content = contentFor(lead);
-    const raw = rawEmail({ from: inbox.from, to: lead.poc_email, subject: content.subject, html: toHtml(content.emails[0]) });
+    const raw = rawEmail({ from: inbox.from, to: lead.poc_email, subject: content.subject, html: mailHtml(content.emails[0]) });
     threadId = await inbox.gmail.send(raw);
   } catch (err) {
     console.error(`[school-outreach] Email 1 ${lead.program_id}`, err);

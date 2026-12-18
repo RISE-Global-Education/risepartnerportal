@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  cleanHtml,
   defaultContent,
   firstName,
+  linkAddress,
+  mailHtml,
   parseContent,
   rawEmail,
   SENDERS,
@@ -32,7 +35,7 @@ describe("subject", () => {
 });
 
 const html = (step: number, over: Partial<typeof lead> = {}) =>
-  toHtml(defaultContent(sender, { ...lead, ...over }).emails[step - 1]);
+  defaultContent(sender, { ...lead, ...over }).emails[step - 1];
 
 describe("defaultContent", () => {
   it("fills Email 1", () => {
@@ -72,7 +75,7 @@ describe("toHtml", () => {
   });
 
   it("splits paragraphs on blank lines and keeps single line breaks", () => {
-    expect(toHtml("a\nb\n\n\nc")).toBe("<p>a<br>b</p>\n<p>c</p>");
+    expect(toHtml("a\nb\n\n\nc")).toBe("<p>a<br>b</p><p>c</p>");
   });
 
   it("links addresses without the punctuation around them", () => {
@@ -82,13 +85,68 @@ describe("toHtml", () => {
   });
 });
 
+describe("cleanHtml", () => {
+  it("keeps the editor's formatting and links, without other attributes", () => {
+    const typed =
+      '<p>Hi <strong>you</strong>, <em>see</em> <u>this</u></p><ul><li><p>one</p></li></ul>' +
+      '<p><a target="_blank" rel="noopener" class="x" href="https://x.com/a?b=1&amp;c=2">our page</a><br/></p>';
+    expect(cleanHtml(typed)).toBe(
+      '<p>Hi <strong>you</strong>, <em>see</em> <u>this</u></p><ul><li><p>one</p></li></ul>' +
+        '<p><a href="https://x.com/a?b=1&amp;c=2">our page</a><br></p>'
+    );
+    expect(cleanHtml(cleanHtml(typed))).toBe(cleanHtml(typed));
+  });
+
+  it("lets nothing else through", () => {
+    for (const bad of [
+      "<script>alert(1)</script>",
+      '<img src="x" onerror="alert(1)">',
+      '<p onclick="x()">a</p>',
+      '<a href="javascript:alert(1)">a</a>',
+      '<a href="data:text/html,x">a</a>',
+      "<<p>script>",
+      "<style>p{}</style>",
+    ]) {
+      // Whatever else is left is escaped, so only these can be real tags.
+      for (const tag of cleanHtml(bad).match(/<[^>]*>/g) ?? []) expect(tag).toMatch(/^<\/?(p|a)>$/);
+    }
+    expect(cleanHtml('<a href="javascript:x">a</a>')).toBe("a");
+  });
+
+  it("keeps where a numbered list starts, and drops other attributes", () => {
+    expect(cleanHtml('<ol start="3" type="a"><li class="x"><p dir="ltr">a</p></li></ol>')).toBe(
+      '<ol start="3"><li><p>a</p></li></ol>'
+    );
+  });
+
+  it("writes quotes the way the editor does", () => {
+    const quoted = defaultContent(sender, { ...lead, school: 'The "Best" School' });
+    expect(quoted.emails[0]).toContain('at The "Best" School.');
+  });
+
+  it("keeps empty lines and tight lists in the sent email", () => {
+    expect(mailHtml("<p></p><ul><li><p>a</p></li></ul>")).toBe('<p><br></p><ul><li><p style="margin:0">a</p></li></ul>');
+  });
+});
+
+describe("linkAddress", () => {
+  it("completes what was typed, and refuses what is not an address", () => {
+    expect(linkAddress(" riseresearch.com/apply ")).toBe("https://riseresearch.com/apply");
+    expect(linkAddress("a@b.com")).toBe("mailto:a@b.com");
+    expect(linkAddress("http://x.com")).toBe("http://x.com");
+    for (const bad of ["", "our page", "javascript:alert(1)", "file:///c:/x", "hello"]) {
+      expect(linkAddress(bad)).toBeNull();
+    }
+  });
+});
+
 describe("parseContent", () => {
   const good = defaultContent(sender, lead);
 
   it("accepts the base template and tidies an edit", () => {
     expect(parseContent(good)).toEqual({ ok: true, value: good });
-    const parsed = parseContent({ ...good, subject: "  Hello\r\n there ", emails: ["a\r\nb ", "c", "d"] });
-    expect(parsed).toMatchObject({ ok: true, value: { subject: "Hello there", emails: ["a\nb", "c", "d"] } });
+    const parsed = parseContent({ ...good, subject: "  Hello\r\n there ", emails: ["a", "<p>c</p>", "<p>d</p>"] });
+    expect(parsed).toMatchObject({ ok: true, value: { subject: "Hello there", emails: ["<p>a</p>", "<p>c</p>", "<p>d</p>"] } });
   });
 
   it("refuses anything empty, too long or out of range", () => {
@@ -98,7 +156,8 @@ describe("parseContent", () => {
       { ...good, subject: "x".repeat(201) },
       { ...good, emails: ["a", "b"] },
       { ...good, emails: ["a", " ", "c"] },
-      { ...good, emails: ["a", "b", "x".repeat(5001)] },
+      { ...good, emails: ["a", "b", "x".repeat(20001)] },
+      { ...good, emails: ["a", "<p></p><p><br></p>", "c"] },
       { ...good, gapDays: [0, 3] },
       { ...good, gapDays: [3, 31] },
       { ...good, gapDays: [3, 1.5] },
