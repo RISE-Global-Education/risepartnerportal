@@ -1,5 +1,5 @@
 import { revalidateTag } from "next/cache";
-import { mutate, query, toIso, toStr } from "./lms-db";
+import { mutate, query, toIso } from "./lms-db";
 import {
   PARENT_DETAILS,
   PROFILES,
@@ -10,10 +10,12 @@ import {
 import { SCHOOL_COUNSELOR_OUTREACH as O } from "./supabase-schema";
 import {
   assignOutreachLead,
+  cleanCity,
   cleanCountry,
+  cleanText,
+  gradeLabel,
   isOutreachAssignee,
   isOutreachStatus,
-  shortGrade,
   statusesThatMayMoveTo,
   type OutreachAssignee,
   type OutreachStatus,
@@ -137,22 +139,20 @@ function leadsSql(oneProgram: boolean, withOutreach = true): string {
   `;
 }
 
-const text = (value: unknown): string => (toStr(value) ?? "").replace(/\s+/g, " ").trim();
-
 function toLead(row: LeadRow): OutreachLead {
-  const country = cleanCountry(toStr(row.country));
+  const country = cleanCountry(row.country);
   const sentAt = toIso(row.sent_at);
   return {
     id: String(row.id),
-    studentName: text(row.student_name) || "Unknown",
+    studentName: cleanText(row.student_name) || "Unknown",
     country,
-    city: text(row.city),
-    grade: shortGrade(text(row.grade)),
-    school: text(row.school),
+    city: cleanCity(row.city),
+    grade: gradeLabel(row.grade),
+    school: cleanText(row.school),
     addedAt: toIso(row.added_at),
-    pocName: text(row.poc_name),
-    pocDesignation: text(row.poc_designation),
-    pocEmail: text(row.poc_email),
+    pocName: cleanText(row.poc_name),
+    pocDesignation: cleanText(row.poc_designation),
+    pocEmail: cleanText(row.poc_email),
     assignedTo: isOutreachAssignee(row.assigned_to) ? row.assigned_to : assignOutreachLead(country),
     status: isOutreachStatus(row.outreach_status) ? row.outreach_status : "Pending",
     sentAt,

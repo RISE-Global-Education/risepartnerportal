@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   assignOutreachLead,
   buildWebhookPayload,
+  cleanCity,
   cleanCountry,
+  gradeLabel,
   parsePocDetails,
   sendBlockReason,
-  shortGrade,
   statusesThatMayMoveTo,
 } from "./school-outreach-rules";
 
@@ -32,6 +33,18 @@ describe("cleanCountry", () => {
   it("trims tabs and collapses spaces", () => {
     expect(cleanCountry("South Korea\t")).toBe("South Korea");
     expect(cleanCountry(null)).toBe("");
+  });
+});
+
+describe("cleanCity", () => {
+  it("keeps real cities, tidying whitespace", () => {
+    expect(cleanCity(" Monroe Township,  New Jersey ")).toBe("Monroe Township, New Jersey");
+    expect(cleanCity(null)).toBe("");
+  });
+
+  it("blanks emails and pasted notes", () => {
+    expect(cleanCity("someone@example.com")).toBe("");
+    expect(cleanCity("need help in Extended Essay ".repeat(5))).toBe("");
   });
 });
 
@@ -96,11 +109,17 @@ describe("sendBlockReason", () => {
   });
 });
 
-describe("shortGrade", () => {
-  it("shortens 'Grade N' to the number and keeps other values", () => {
-    expect(shortGrade("Grade 11")).toBe("11");
-    expect(shortGrade("Gap Year")).toBe("Gap Year");
-    expect(shortGrade(null)).toBe("");
+describe("gradeLabel", () => {
+  it("writes every spelling of a school year as 'Grade N'", () => {
+    for (const raw of ["Grade 11", "11th Grade", "11th", "11", " grade  11 "]) {
+      expect(gradeLabel(raw)).toBe("Grade 11");
+    }
+  });
+
+  it("keeps other values as typed", () => {
+    expect(gradeLabel("Gap Year")).toBe("Gap Year");
+    expect(gradeLabel("JC1")).toBe("JC1");
+    expect(gradeLabel(null)).toBe("");
   });
 });
 
@@ -111,7 +130,7 @@ describe("buildWebhookPayload", () => {
         id: "P-1",
         studentName: "Test Student",
         school: "Test School",
-        grade: "11",
+        grade: "Grade 11",
         country: "India",
         city: "Mumbai",
         assignedTo: "Muskaan",

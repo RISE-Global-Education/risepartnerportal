@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Pagination from "@/components/Pagination";
+import { pageCount } from "@/lib/pagination";
 import type { OutreachLead } from "@/lib/school-outreach";
 import {
   OUTREACH_ASSIGNEES,
@@ -19,11 +21,19 @@ const STATUS_STYLES: Record<OutreachStatus, string> = {
   Completed: "bg-green-100 text-green-700",
 };
 
-// Narrow columns shrink to their content (w-px + nowrap) so the spare width
-// goes to School instead of being spread between every column.
-const TH = "px-3 py-3 font-medium text-rise-brown whitespace-nowrap";
-const TD = "px-3 py-2.5";
+// The same page size as the Unsubscribe List.
+const PAGE_SIZE = 50;
+
+// Every column but Student and School shrinks to its content (w-px + nowrap),
+// so the spare width goes to those two, which wrap, instead of being spread
+// between every column.
+const TH_BASE = "px-2.5 py-3 font-medium text-rise-brown";
+const TH = `${TH_BASE} whitespace-nowrap`;
+// For a long header: wraps onto two lines so the column stays as narrow as its cells.
+const TH_WRAP = `${TH_BASE} w-px leading-tight`;
+const TD = "px-2.5 py-2.5";
 const FIT = "w-px whitespace-nowrap";
+const SUB = "mt-0.5 text-xs text-rise-brown/70";
 
 const PILL = "px-3 py-1.5 text-xs font-medium rounded-lg transition-colors";
 const PILL_ACTIVE = "bg-rise-green text-white";
@@ -71,6 +81,19 @@ function FilterPills<T extends string>({
   );
 }
 
+/**
+ * Text cut to one line at a fixed width, with the whole value on hover, so a
+ * long entry cannot stretch its column (LMS fields are typed freely).
+ */
+function Clip({ text, width, className = "" }: { text: string; width: string; className?: string }) {
+  if (!text) return null;
+  return (
+    <div title={text} className={`${width} truncate ${className}`}>
+      {text}
+    </div>
+  );
+}
+
 /** One POC field: an input until the outreach is sent, then read-only text. */
 function PocField({
   value,
@@ -89,7 +112,7 @@ function PocField({
   type?: "text" | "email";
   wide?: boolean;
 }) {
-  const width = wide ? "w-48" : "w-36";
+  const width = wide ? "w-40" : "w-24";
   if (locked) {
     return (
       <div title={value} className={`${width} px-2.5 py-1.5 text-xs text-rise-black truncate`}>
@@ -167,12 +190,25 @@ function LeadRow({
   }
 
   return (
-    <tr className="border-b border-gray-50 hover:bg-rise-cream/40 transition-colors align-top">
-      <td className={`${TD} ${FIT} font-medium text-rise-black`}>{lead.studentName}</td>
-      <td className={`${TD} ${FIT} text-rise-brown`}>{lead.country || "—"}</td>
-      <td className={`${TD} ${FIT} text-rise-brown`}>{lead.city || "—"}</td>
-      <td className={`${TD} ${FIT} text-rise-brown`}>{lead.grade || "—"}</td>
-      <td className={`${TD} text-rise-brown min-w-48`}>{lead.school || "—"}</td>
+    <tr className="border-b border-gray-50 hover:bg-rise-cream/40 transition-colors">
+      <td className={`${TD} min-w-32 font-medium text-rise-black`}>{lead.studentName}</td>
+      <td className={`${TD} ${FIT} text-rise-brown`}>
+        {lead.country ? <Clip text={lead.country} width="max-w-28" /> : "—"}
+        <Clip text={lead.city} width="max-w-28" className={SUB} />
+      </td>
+      <td className={`${TD} ${FIT} text-rise-brown`}>
+        {/* The header already says Grade, so "Grade 11" shows as "11". */}
+        {lead.grade ? <Clip text={lead.grade.replace(/^Grade /, "")} width="max-w-16" /> : "—"}
+      </td>
+      <td className={`${TD} min-w-32 text-rise-brown`}>
+        {lead.school ? (
+          <span title={lead.school} className="line-clamp-2">
+            {lead.school}
+          </span>
+        ) : (
+          "—"
+        )}
+      </td>
       <td className={`${TD} ${FIT}`}>
         <PocField
           value={poc.pocName}
@@ -201,7 +237,7 @@ function LeadRow({
           type="email"
           wide
         />
-        {error && <p className="mt-1 w-48 text-xs text-red-600 whitespace-normal">{error}</p>}
+        {error && <p className="mt-1 w-40 text-xs text-red-600 whitespace-normal">{error}</p>}
       </td>
       <td className={`${TD} ${FIT}`}>
         <span className="px-2.5 py-1 text-xs bg-rise-green/10 text-rise-green rounded-md font-medium">
@@ -328,6 +364,16 @@ export default function SchoolOutreachClient({
   const [status, setStatus] = useState<OutreachStatus | "all">("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, PocDetails>>({});
+  const [page, setPage] = useState(1);
+  const tableRef = useRef<HTMLDivElement>(null);
+
+  // Any change to what is shown starts again from the first page.
+  const resetting =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      set(value);
+      setPage(1);
+    };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -341,6 +387,26 @@ export default function SchoolOutreachClient({
       );
     });
   }, [leads, query, assignee, country, status]);
+
+  // Clamped so a page emptied by a refresh shows the last page instead.
+  const currentPage = Math.min(page, pageCount(filtered.length, PAGE_SIZE));
+  const pageLeads = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+
+  function goToPage(next: number) {
+    setPage(next);
+    // From the lower controls, bring the top of the new page into view.
+    const top = tableRef.current?.getBoundingClientRect().top ?? 0;
+    if (top < 0) tableRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  const pagination = (
+    <Pagination
+      page={currentPage}
+      pageSize={PAGE_SIZE}
+      total={filtered.length}
+      onPageChange={goToPage}
+    />
+  );
 
   // Looked up by ID so the details window shows refreshed data after a send.
   const selected = selectedId ? leads.find((l) => l.id === selectedId) ?? null : null;
@@ -362,70 +428,64 @@ export default function SchoolOutreachClient({
         <input
           type="text"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => resetting(setQuery)(e.target.value)}
           placeholder="Search by student, school, counselor, or city..."
           className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-gray-200 focus:border-rise-green focus:outline-none bg-white text-rise-black placeholder:text-rise-brown/50"
         />
       </div>
 
-      <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
-        <p className="text-sm text-rise-brown pt-1.5">
-          {filtered.length} student{filtered.length !== 1 ? "s" : ""}
-        </p>
-        <div className="flex flex-col items-end gap-3">
-          <div className="flex flex-wrap items-center justify-end gap-6">
-            <FilterPills
-              label="Assigned To"
-              options={OUTREACH_ASSIGNEES}
-              value={assignee}
-              onChange={setAssignee}
-            />
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-rise-brown">Country:</span>
-              <select
-                value={country}
-                onChange={(e) => setCountry(e.target.value)}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 bg-white text-rise-brown focus:outline-none focus:ring-2 focus:ring-rise-green/30"
-              >
-                <option value="all">All Countries</option>
-                {countries.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <FilterPills
-            label="Email Outreach Status"
-            options={OUTREACH_STATUSES}
-            value={status}
-            onChange={setStatus}
-          />
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <FilterPills
+          label="Assigned To"
+          options={OUTREACH_ASSIGNEES}
+          value={assignee}
+          onChange={resetting(setAssignee)}
+        />
+        <FilterPills
+          label="Email Outreach Status"
+          options={OUTREACH_STATUSES}
+          value={status}
+          onChange={resetting(setStatus)}
+        />
+        <div className="flex items-center gap-2">
+          <span className="text-sm text-rise-brown">Country:</span>
+          <select
+            value={country}
+            onChange={(e) => resetting(setCountry)(e.target.value)}
+            className="px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 bg-white text-rise-brown focus:outline-none focus:ring-2 focus:ring-rise-green/30"
+          >
+            <option value="all">All Countries</option>
+            {countries.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
-      <div className="bg-white rounded-xl shadow-sm overflow-x-auto">
+      {pagination}
+
+      <div ref={tableRef} className="bg-white rounded-xl shadow-sm overflow-x-auto scroll-mt-4">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-gray-100 text-left">
-              <th className={`${TH} ${FIT}`}>Student</th>
-              <th className={`${TH} ${FIT}`}>Country</th>
-              <th className={`${TH} ${FIT}`}>City</th>
+              <th className={TH}>Student</th>
+              <th className={`${TH} ${FIT}`}>Location</th>
               <th className={`${TH} ${FIT}`}>Grade</th>
               <th className={TH}>School</th>
               <th className={`${TH} ${FIT}`} title="The counselor at the student's school (POC)">
                 School Counselor
               </th>
-              <th className={`${TH} ${FIT}`}>Designation</th>
+              <th className={TH_WRAP}>Counselor Designation</th>
               <th className={`${TH} ${FIT}`}>Counselor Email</th>
               <th className={`${TH} ${FIT}`}>Assigned To</th>
-              <th className={`${TH} ${FIT}`}>Outreach Status</th>
+              <th className={`${TH_WRAP} min-w-30`}>Email Outreach Status</th>
               <th className={`${TH} ${FIT}`} />
             </tr>
           </thead>
           <tbody>
-            {filtered.map((lead) => (
+            {pageLeads.map((lead) => (
               <LeadRow
                 key={lead.id}
                 lead={lead}
@@ -443,7 +503,7 @@ export default function SchoolOutreachClient({
             ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={11} className="px-5 py-10 text-center text-rise-brown">
+                <td colSpan={10} className="px-5 py-10 text-center text-rise-brown">
                   {leads.length === 0
                     ? "No Direct students found."
                     : "No students match the current filters."}
@@ -453,6 +513,8 @@ export default function SchoolOutreachClient({
           </tbody>
         </table>
       </div>
+
+      {pagination}
 
       {selected && <LeadDetails lead={selected} onClose={() => setSelectedId(null)} />}
     </div>
