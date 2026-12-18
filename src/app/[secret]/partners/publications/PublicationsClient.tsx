@@ -403,6 +403,7 @@ function PublicationModal({
       studentName: pub.studentName,
       counselorName: pub.counselorName,
       paperUrl: pub.url,
+      country: pub.country,
     };
     const first = buildEmail1(input);
     return {
@@ -414,7 +415,7 @@ function PublicationModal({
         4: buildFollowUp(4, input).body,
       } as Drafts,
     };
-  }, [pub.sender, pub.studentName, pub.counselorName, pub.url]);
+  }, [pub.sender, pub.studentName, pub.counselorName, pub.url, pub.country]);
 
   const [subject, setSubject] = useState(standard.subject);
   const [drafts, setDrafts] = useState<Drafts>(standard.bodies);

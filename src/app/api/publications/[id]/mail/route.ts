@@ -147,6 +147,7 @@ export async function POST(
           studentName: pub.studentName,
           counselorName: pub.counselorName,
           paperUrl: pub.url,
+          country: pub.country,
         }).body;
     }
     if (!testTo && Object.values(mailBodies).some(hasPlaceholder)) {

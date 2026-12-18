@@ -22,7 +22,19 @@ export const NICKI_CAL_PLACEHOLDER = "[Nicki's calendar link]";
 export const VIDEO_PLACEHOLDER = "[What is Rise Research? video link]";
 export const BROCHURE_PLACEHOLDER = "[brochure link]";
 const VIDEO_URL: string | null = "https://www.youtube.com/watch?v=pH7Ylr97NAU";
-const BROCHURE_URL: string | null = null;
+
+// The brochure: India and Pakistan have their own link, every other country the second.
+const BROCHURE_INDIA_PAKISTAN = "https://tinyurl.com/riseresearchscholar";
+const BROCHURE_REST = "https://tinyurl.com/riseresearchprogram";
+const INDIA_PAKISTAN = new Set([
+  "india", "republic of india", "bharat", "ind", "pakistan", "islamic republic of pakistan", "pak", "pk",
+]);
+
+/** The brochure link for a student's country (typed freely on the form, so spelling variants are matched). */
+export function brochureForCountry(country: string | null | undefined): string {
+  const c = (country ?? "").trim().toLowerCase().replace(/\./g, "").replace(/\s+/g, " ");
+  return INDIA_PAKISTAN.has(c) ? BROCHURE_INDIA_PAKISTAN : BROCHURE_REST;
+}
 
 const CAL_URL: Record<Sender, string> = {
   Muskaan: "https://cal.com/muskaan-mir/riseresearch",
@@ -60,6 +72,8 @@ export interface PublicationEmailInput {
   counselorName: string | null;
   /** The published paper's link. */
   paperUrl: string;
+  /** The student's country, which decides the brochure link in mail 3. */
+  country?: string | null;
 }
 
 /** "Amna Husnain Khan" -> "Amna"; "there" when the name is missing. */
@@ -128,7 +142,7 @@ I’d still love to explore how we could support your students with meaningful r
 
 **Happy to work around your schedule if you’re open to a quick virtual meeting.** You can also book a time with me here if it’s easier: ${cal}
 
-I've also shared our brochure below for your review: ${BROCHURE_URL ?? BROCHURE_PLACEHOLDER}
+I've also shared our brochure below for your review: ${brochureForCountry(input.country)}
 
 ${sign}`,
     4: `${hi}

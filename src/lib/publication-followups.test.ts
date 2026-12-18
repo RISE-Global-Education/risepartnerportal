@@ -184,8 +184,15 @@ describe("runPublicationFollowups", () => {
     expect(r.skipped).toBe(1);
   });
 
-  it("holds mail 3 while the brochure link is still a placeholder", async () => {
+  it("sends mail 3 with the brochure link for the student's country, when none was saved", async () => {
     claimDue.mockResolvedValue([row({ step: 2 })]);
+    const r = await runPublicationFollowups(MONDAY);
+    expect(r.sent).toBe(1);
+    expect(sendEmail.mock.calls[0][0].body).toContain("https://tinyurl.com/riseresearchprogram");
+  });
+
+  it("holds mail 3 while a saved mail still has a link placeholder", async () => {
+    claimDue.mockResolvedValue([row({ step: 2, mailBodies: { "3": "see [brochure link]" } })]);
     const r = await runPublicationFollowups(MONDAY);
     expect(sendEmail).not.toHaveBeenCalled();
     expect(releaseClaim).toHaveBeenCalledWith("row1");
@@ -211,7 +218,7 @@ describe("runPublicationFollowups", () => {
 
   it("lets a test mail go out with a placeholder link (it only goes to the test address)", async () => {
     process.env.PUBLICATION_EMAIL_TEST_TO = "rahul1@riseresearch.com";
-    claimDue.mockResolvedValue([row({ step: 2, isTest: true, toEmail: "rahul1@riseresearch.com" })]);
+    claimDue.mockResolvedValue([row({ step: 2, isTest: true, toEmail: "rahul1@riseresearch.com", mailBodies: { "3": "see [brochure link]" } })]);
     const r = await runPublicationFollowups(MONDAY);
     expect(r.sent).toBe(1);
     expect(sendEmail.mock.calls[0][0].body).toContain("[brochure link]");
