@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import Pagination from "@/components/Pagination";
 import { pageCount } from "@/lib/pagination";
@@ -117,6 +118,61 @@ function Clip({ text, width, className = "" }: { text: string; width: string; cl
   );
 }
 
+/**
+ * A yes/no question in the page, in place of the browser's own confirm box.
+ * Portalled to <body> because it is opened from inside a table row.
+ */
+function ConfirmDialog({
+  message,
+  confirmLabel,
+  onConfirm,
+  onCancel,
+}: {
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onCancel}>
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        className="w-full max-w-sm bg-white rounded-xl shadow-lg p-5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <p className="text-sm text-rise-black whitespace-pre-line">{message}</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 text-rise-brown hover:bg-gray-200 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            autoFocus
+            onClick={onConfirm}
+            className="px-3 py-1.5 text-xs font-medium rounded-lg bg-rise-green text-white hover:bg-rise-green/90 transition-colors"
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 /** One POC field: an input until the outreach is sent, then read-only text. */
 function PocField({
   value,
@@ -176,6 +232,7 @@ function LeadRow({
   // Set as soon as the lead is queued, before the page data refreshes.
   const [sentNow, setSentNow] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<"send" | "stop" | null>(null);
 
   const sent = lead.sentAt !== null || sentNow;
   const blocked = sendBlockReason({ ...poc, sent }) ?? (sendingEnabled ? null : SENDING_OFF);
@@ -185,12 +242,8 @@ function LeadRow({
   };
 
   async function send() {
+    setConfirming(null);
     if (blocked || sending) return;
-    const confirmed = window.confirm(
-      `Start the ${OUTREACH_EMAIL_COUNT}-email outreach sequence to ${poc.pocEmail.trim()} from ${lead.assignedTo}'s inbox?\n\nEmail 1 goes out now; the follow-ups stop if they reply.`
-    );
-    if (!confirmed) return;
-
     setSending(true);
     setError(null);
     try {
@@ -214,8 +267,8 @@ function LeadRow({
   }
 
   async function stop() {
+    setConfirming(null);
     if (stopping) return;
-    if (!window.confirm(`Stop the outreach to ${lead.pocEmail}? No further emails will be sent.`)) return;
 
     setStopping(true);
     setError(null);
@@ -305,7 +358,7 @@ function LeadRow({
           {lead.status === "In Progress" ? (
             <button
               type="button"
-              onClick={stop}
+              onClick={() => setConfirming("stop")}
               disabled={stopping}
               className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 text-rise-brown hover:bg-gray-200 transition-colors disabled:opacity-50"
             >
@@ -323,7 +376,7 @@ function LeadRow({
             <span title={blocked ?? undefined}>
               <button
                 type="button"
-                onClick={send}
+                onClick={() => setConfirming("send")}
                 disabled={blocked !== null || sending}
                 className="px-3 py-1.5 text-xs font-medium rounded-lg bg-rise-green text-white hover:bg-rise-green/90 transition-colors disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed"
               >
@@ -339,6 +392,22 @@ function LeadRow({
             View
           </button>
         </div>
+        {confirming === "send" && (
+          <ConfirmDialog
+            message={`Start the ${OUTREACH_EMAIL_COUNT}-email outreach sequence to ${poc.pocEmail.trim()} from ${lead.assignedTo}'s inbox?\n\nEmail 1 goes out now; the follow-ups stop if they reply.`}
+            confirmLabel="Send"
+            onConfirm={send}
+            onCancel={() => setConfirming(null)}
+          />
+        )}
+        {confirming === "stop" && (
+          <ConfirmDialog
+            message={`Stop the outreach to ${lead.pocEmail}? No further emails will be sent.`}
+            confirmLabel="Stop"
+            onConfirm={stop}
+            onCancel={() => setConfirming(null)}
+          />
+        )}
       </td>
     </tr>
   );
