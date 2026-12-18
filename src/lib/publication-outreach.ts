@@ -40,6 +40,8 @@ export interface OutreachRow {
   firstMessageId: string | null;
   step: number;
   isTest: boolean;
+  /** The edited text of each mail by number ("1" to "4"); a mail with no entry uses the standard wording. */
+  mailBodies: Record<string, string>;
 }
 
 /** A claim older than this is a run that died; its row may be claimed again. */
@@ -84,6 +86,8 @@ export interface ReserveOutreach {
   firstSubject: string;
   startedBy: string;
   isTest: boolean;
+  /** All four mails as written, keyed "1" to "4". */
+  mailBodies: Record<string, string>;
 }
 
 /** The thread id a row holds from the moment mail 1 is reserved until Gmail gives the real one. */
@@ -104,13 +108,13 @@ export async function reserveOutreach(s: ReserveOutreach): Promise<boolean> {
     `INSERT INTO publication_outreach
        (paper_id, sender, to_email, counselor_name, student_name, paper_url,
         first_subject, gmail_thread_id, step, status, next_send_at,
-        stopped_reason, stopped_at, started_by, is_test)
+        stopped_reason, stopped_at, started_by, is_test, mail_bodies)
      VALUES ($1,$2,$3,$4,$5,$6,$7, '${PENDING_THREAD}', 1, 'Stopped', NULL,
-        'Sending mail 1. If this stays, check Gmail before sending again.', now(), $8, $9)
+        'Sending mail 1. If this stays, check Gmail before sending again.', now(), $8, $9, $10::jsonb)
      ON CONFLICT (paper_id) DO NOTHING
      RETURNING id`,
     [s.paperId, s.sender, s.toEmail, s.counselorName, s.studentName, s.paperUrl,
-     s.firstSubject, s.startedBy, s.isTest]
+     s.firstSubject, s.startedBy, s.isTest, JSON.stringify(s.mailBodies)]
   );
   return rows.length > 0;
 }
@@ -179,6 +183,7 @@ interface ClaimedDbRow {
   first_message_id: string | null;
   step: number;
   is_test: boolean;
+  mail_bodies: Record<string, string> | null;
 }
 
 /**
@@ -202,7 +207,7 @@ export async function claimDue(limit: number): Promise<OutreachRow[]> {
          FOR UPDATE SKIP LOCKED)
       RETURNING id::text AS id, paper_id::text AS paper_id, sender, to_email,
                 counselor_name, student_name, paper_url, first_subject,
-                gmail_thread_id, first_message_id, step, is_test`,
+                gmail_thread_id, first_message_id, step, is_test, mail_bodies`,
     [limit, String(STALE_CLAIM_HOURS)]
   );
   return rows.map((r) => ({
@@ -218,7 +223,64 @@ export async function claimDue(limit: number): Promise<OutreachRow[]> {
     firstMessageId: r.first_message_id,
     step: r.step,
     isTest: r.is_test,
+    mailBodies: r.mail_bodies ?? {},
   }));
+}
+
+/** What the popup shows for a sequence: the saved mails and how far it has got. */
+export interface OutreachMails {
+  status: OutreachStatus;
+  step: number;
+  firstSubject: string;
+  mailBodies: Record<string, string>;
+}
+
+export async function getOutreachMails(paperId: string): Promise<OutreachMails | null> {
+  const rows = await mutate<{
+    status: OutreachStatus;
+    step: number;
+    first_subject: string;
+    mail_bodies: Record<string, string> | null;
+  }>(
+    `SELECT status, step, first_subject, mail_bodies FROM publication_outreach
+      WHERE paper_id = $1 AND gmail_thread_id <> '${PENDING_THREAD}'`,
+    [paperId]
+  );
+  const r = rows[0];
+  return r
+    ? { status: r.status, step: r.step, firstSubject: r.first_subject, mailBodies: r.mail_bodies ?? {} }
+    : null;
+}
+
+/**
+ * Saves edits to mails 2 to 4 of an Active sequence. Only mails that have not gone out
+ * are changed, decided inside the one UPDATE so an edit that arrives while the cron is
+ * sending mail N can never rewrite mail N or an earlier one. Returns the saved mails,
+ * or null when the sequence is not Active.
+ */
+export async function saveFollowUpBodies(
+  paperId: string,
+  bodies: Record<"2" | "3" | "4", string>
+): Promise<OutreachMails | null> {
+  const rows = await mutate<{
+    status: OutreachStatus;
+    step: number;
+    first_subject: string;
+    mail_bodies: Record<string, string> | null;
+  }>(
+    `UPDATE publication_outreach o
+        SET mail_bodies = o.mail_bodies || COALESCE(
+              (SELECT jsonb_object_agg(e.key, e.value)
+                 FROM jsonb_each($2::jsonb) AS e(key, value)
+                WHERE e.key::int > o.step), '{}'::jsonb)
+      WHERE o.paper_id = $1 AND o.status = 'Active'
+      RETURNING o.status, o.step, o.first_subject, o.mail_bodies`,
+    [paperId, JSON.stringify(bodies)]
+  );
+  const r = rows[0];
+  return r
+    ? { status: r.status, step: r.step, firstSubject: r.first_subject, mailBodies: r.mail_bodies ?? {} }
+    : null;
 }
 
 /** Gives a claimed row back untouched, so the next run tries it again. */

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getPublication } from "@/lib/publications";
 import { publicationGmailConfig, sendEmail } from "@/lib/gmail";
-import { hasPlaceholder } from "@/lib/publication-email-content";
+import { buildFollowUp, hasPlaceholder } from "@/lib/publication-email-content";
 import { parseRecipients } from "@/lib/invoice-email-content";
 import {
   activateOutreach,
@@ -46,7 +46,7 @@ export async function POST(
     return NextResponse.json({ error: "Invalid publication." }, { status: 400 });
   }
 
-  let body: { subject?: unknown; body?: unknown };
+  let body: { subject?: unknown; body?: unknown; followUps?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -61,8 +61,24 @@ export async function POST(
     return NextResponse.json({ error: "The mail is too long." }, { status: 400 });
   }
 
+  // Mails 2 to 4 as the person edited them; a mail not sent uses the standard wording.
+  const edited = (body.followUps && typeof body.followUps === "object" ? body.followUps : {}) as Record<string, unknown>;
+  const followUps: Partial<Record<"2" | "3" | "4", string>> = {};
+  for (const k of ["2", "3", "4"] as const) {
+    const v = edited[k];
+    if (v === undefined) continue;
+    if (typeof v !== "string" || !v.trim()) {
+      return NextResponse.json({ error: `Mail ${k} cannot be empty.` }, { status: 400 });
+    }
+    if (v.length > MAX_BODY) {
+      return NextResponse.json({ error: `Mail ${k} is too long.` }, { status: 400 });
+    }
+    followUps[k] = v.trim();
+  }
+
   // Test mode is exempt: that mail goes only to the test address, so a draft can be
-  // tried before every link exists.
+  // tried before every link exists. A real sequence must have every link filled in, in
+  // all four mails, because the cron sends mails 2 to 4 exactly as saved here.
   if (!process.env.PUBLICATION_EMAIL_TEST_TO?.trim() && hasPlaceholder(text)) {
     return NextResponse.json(
       { error: "Replace the [bracketed link placeholders] before sending." },
@@ -122,6 +138,24 @@ export async function POST(
       );
     }
 
+    const mailBodies: Record<string, string> = { "1": text };
+    for (const n of [2, 3, 4] as const) {
+      mailBodies[String(n)] =
+        followUps[String(n) as "2" | "3" | "4"] ??
+        buildFollowUp(n, {
+          sender: pub.sender,
+          studentName: pub.studentName,
+          counselorName: pub.counselorName,
+          paperUrl: pub.url,
+        }).body;
+    }
+    if (!testTo && Object.values(mailBodies).some(hasPlaceholder)) {
+      return NextResponse.json(
+        { error: "Replace the [bracketed link placeholders] in all four mails before sending." },
+        { status: 400 }
+      );
+    }
+
     // Claim the paper BEFORE sending. The database allows one claim per paper across
     // every server instance, so two people pressing Send together cannot both send.
     const startedBy = req.cookies.get("team_auth")?.value?.trim() || "Admin";
@@ -135,6 +169,7 @@ export async function POST(
       firstSubject: subject,
       startedBy,
       isTest: !!testTo,
+      mailBodies,
     });
     if (!reserved) {
       return NextResponse.json(

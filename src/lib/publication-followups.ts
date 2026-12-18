@@ -147,12 +147,16 @@ export async function runPublicationFollowups(now: Date = new Date()): Promise<F
         continue;
       }
 
-      const draft = buildFollowUp(step, {
-        sender: row.sender,
-        studentName: row.studentName,
-        counselorName: row.counselorName,
-        paperUrl: row.paperUrl,
-      });
+      // The mail as the team saved it in the popup; the standard wording only when none was saved.
+      const saved = row.mailBodies?.[String(step)]?.trim();
+      const draft = saved
+        ? { body: saved }
+        : buildFollowUp(step, {
+            sender: row.sender,
+            studentName: row.studentName,
+            counselorName: row.counselorName,
+            paperUrl: row.paperUrl,
+          });
       // A real mail never goes out with a [placeholder] link. A test mail does (it goes
       // only to the test address), so a whole sequence can be tried before every link exists.
       if (!row.isTest && hasPlaceholder(draft.body)) {

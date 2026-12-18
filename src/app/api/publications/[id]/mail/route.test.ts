@@ -35,6 +35,9 @@ const pub = {
   counselorName: "Amna Khan", counselorEmail: "amna@school.org",
 };
 
+// Mails 2 to 4 with every link filled in (the standard mail 3 still has a brochure placeholder).
+const FOLLOW_UPS = { "2": "Second mail", "3": "Third mail", "4": "Fourth mail" };
+
 function call(opts: { cookie?: string; body?: Record<string, unknown> | string } = {}) {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (opts.cookie !== "none") headers.cookie = opts.cookie ?? "ceo_auth=1";
@@ -44,7 +47,7 @@ function call(opts: { cookie?: string; body?: Record<string, unknown> | string }
     body:
       typeof opts.body === "string"
         ? opts.body
-        : JSON.stringify(opts.body ?? { subject: "Hello", body: "Hi there" }),
+        : JSON.stringify(opts.body ?? { subject: "Hello", body: "Hi there", followUps: FOLLOW_UPS }),
   });
   return POST(req, { params: Promise.resolve({ id: ID }) });
 }
@@ -73,6 +76,35 @@ beforeEach(() => {
 });
 
 describe("POST /api/publications/[id]/mail", () => {
+  it("saves all four mails as written, with the reservation, before anything is sent", async () => {
+    const res = await call({ body: { subject: "Hello", body: "Edited one", followUps: { "2": "Edited two", "3": "Edited three", "4": "Edited four" } } });
+    expect(res.status).toBe(200);
+    expect(reserveOutreach.mock.calls[0][0].mailBodies).toEqual({
+      "1": "Edited one", "2": "Edited two", "3": "Edited three", "4": "Edited four",
+    });
+  });
+
+  it("falls back to the standard wording for a follow-up that was not sent in the request", async () => {
+    process.env.PUBLICATION_EMAIL_TEST_TO = "rahul1@riseresearch.com";
+    await call({ body: { subject: "Hello", body: "One" } });
+    const saved = reserveOutreach.mock.calls[0][0].mailBodies;
+    expect(saved["2"]).toContain("Just checking in");
+    expect(saved["4"]).toContain("one last time");
+  });
+
+  it("refuses a real send when a later mail still holds a link placeholder, before sending mail 1", async () => {
+    const res = await call({ body: { subject: "Hello", body: "One", followUps: { "2": "Two", "3": "see [brochure link]", "4": "Four" } } });
+    expect(res.status).toBe(400);
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(reserveOutreach).not.toHaveBeenCalled();
+  });
+
+  it("refuses an empty follow-up", async () => {
+    const res = await call({ body: { subject: "Hello", body: "One", followUps: { "2": " ", "3": "T", "4": "F" } } });
+    expect(res.status).toBe(400);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
   it("refuses a caller with no login cookie", async () => {
     expect((await call({ cookie: "none" })).status).toBe(403);
     expect(sendEmail).not.toHaveBeenCalled();
@@ -85,7 +117,7 @@ describe("POST /api/publications/[id]/mail", () => {
   });
 
   it("sends only to the counselor stored for the paper, ignoring any address in the request", async () => {
-    const res = await call({ body: { subject: "S", body: "B", to: "attacker@evil.com", cc: "x@y.com" } });
+    const res = await call({ body: { subject: "S", body: "B", followUps: FOLLOW_UPS, to: "attacker@evil.com", cc: "x@y.com" } });
     expect(res.status).toBe(200);
     expect(sendEmail).toHaveBeenCalledTimes(1);
     const mail = sendEmail.mock.calls[0][0];

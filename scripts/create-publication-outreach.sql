@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS publication_outreach (
   gmail_thread_id    text NOT NULL,
   first_message_id   text,            -- the Message-ID header, for In-Reply-To
 
+  -- The text of all four mails as the team wrote them: {"1": "...", "2": "...", "3": "...", "4": "..."}.
+  -- Mail 1 is what was sent; mails 2 to 4 are what the cron will send (still editable
+  -- until their turn comes). Follow-ups reuse mail 1's subject.
+  mail_bodies        jsonb NOT NULL DEFAULT '{}'::jsonb,
+
   -- How far along: the number of mails sent so far (1 to 4).
   step               smallint NOT NULL DEFAULT 1 CHECK (step BETWEEN 1 AND 4),
   status             text NOT NULL DEFAULT 'Active'

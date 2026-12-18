@@ -26,7 +26,7 @@ const BROCHURE_URL: string | null = null;
 
 const CAL_URL: Record<Sender, string> = {
   Muskaan: "https://cal.com/muskaan-mir/riseresearch",
-  Nicki: NICKI_CAL_PLACEHOLDER,
+  Nicki: "https://calendar.app.google/59QKZ7m6Qs32xhLX9",
 };
 
 const PLACEHOLDERS = [NICKI_CAL_PLACEHOLDER, VIDEO_PLACEHOLDER, BROCHURE_PLACEHOLDER];

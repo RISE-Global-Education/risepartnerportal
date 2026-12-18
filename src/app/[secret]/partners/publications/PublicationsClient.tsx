@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { buildEmail1 } from "@/lib/publication-email-content";
+import { buildEmail1, buildFollowUp, followUpSubject, hasPlaceholder } from "@/lib/publication-email-content";
 
 interface Outreach {
   status: "Active" | "Replied" | "Bounced" | "Stopped" | "Completed";
@@ -376,6 +376,15 @@ export default function PublicationsClient({
   );
 }
 
+type Drafts = Record<1 | 2 | 3 | 4, string>;
+const MAIL_NUMBERS = [1, 2, 3, 4] as const;
+const MAIL_NAMES: Record<number, string> = {
+  1: "Mail 1 · introduction",
+  2: "Mail 2 · first reminder",
+  3: "Mail 3 · second reminder",
+  4: "Mail 4 · last reminder",
+};
+
 function PublicationModal({
   pub,
   testRecipient,
@@ -387,31 +396,81 @@ function PublicationModal({
   onChange: (o: Outreach | null) => void;
   onClose: () => void;
 }) {
-  // Email 1 is drafted from the paper, then the person can edit it freely.
-  const draft = useMemo(
-    () =>
-      buildEmail1({
-        sender: pub.sender,
-        studentName: pub.studentName,
-        counselorName: pub.counselorName,
-        paperUrl: pub.url,
-      }),
-    [pub.sender, pub.studentName, pub.counselorName, pub.url]
-  );
-  const [subject, setSubject] = useState(draft.subject);
-  const [body, setBody] = useState(draft.body);
+  // All four mails are drafted from the paper, then the person can edit each freely.
+  const standard = useMemo(() => {
+    const input = {
+      sender: pub.sender,
+      studentName: pub.studentName,
+      counselorName: pub.counselorName,
+      paperUrl: pub.url,
+    };
+    const first = buildEmail1(input);
+    return {
+      subject: first.subject,
+      bodies: {
+        1: first.body,
+        2: buildFollowUp(2, input).body,
+        3: buildFollowUp(3, input).body,
+        4: buildFollowUp(4, input).body,
+      } as Drafts,
+    };
+  }, [pub.sender, pub.studentName, pub.counselorName, pub.url]);
+
+  const [subject, setSubject] = useState(standard.subject);
+  const [drafts, setDrafts] = useState<Drafts>(standard.bodies);
+  // The saved copy of mails 2 to 4, to know whether anything changed since.
+  const [saved, setSaved] = useState<Drafts>(standard.bodies);
+  const [openMails, setOpenMails] = useState<number[]>([1]);
   const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   const outreach = pub.outreach;
   const busy = state === "sending";
+  const hasOutreach = !!outreach;
+  const [loadedStep, setLoadedStep] = useState<number | null>(null);
+
+  // A running sequence: show the mails as saved in the database, not the standard wording.
+  useEffect(() => {
+    if (!hasOutreach) return;
+    let cancelled = false;
+    fetch(`/api/publications/${pub.id}/mails`)
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (cancelled || !ok) return;
+        const m = d.mails as { step: number; firstSubject: string; mailBodies: Record<string, string> };
+        const next = { ...standard.bodies };
+        for (const n of MAIL_NUMBERS) if (m.mailBodies[String(n)]) next[n] = m.mailBodies[String(n)];
+        setSubject(m.firstSubject);
+        setDrafts(next);
+        setSaved(next);
+        setLoadedStep(m.step);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [hasOutreach, pub.id, standard.bodies]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, busy]);
+
+  const sentUpTo = outreach ? outreach.step : 0;
+  // Mails 2 to 4 can be edited while the sequence runs and the mail has not gone out.
+  const canEditLater = !outreach || outreach.status === "Active";
+  const dirty = [2, 3, 4].some((n) => drafts[n as 2 | 3 | 4] !== saved[n as 2 | 3 | 4]);
+  const allOpen = openMails.length === MAIL_NUMBERS.length;
+
+  function toggle(n: number) {
+    setOpenMails((cur) => (cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n]));
+  }
+
+  function setDraft(n: 1 | 2 | 3 | 4, v: string) {
+    setDrafts((d) => ({ ...d, [n]: v }));
+  }
 
   async function send() {
     setState("sending");
@@ -420,7 +479,11 @@ function PublicationModal({
       const res = await fetch(`/api/publications/${pub.id}/mail`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ subject, body }),
+        body: JSON.stringify({
+          subject,
+          body: drafts[1],
+          followUps: { "2": drafts[2], "3": drafts[3], "4": drafts[4] },
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not send the mail.");
@@ -434,12 +497,38 @@ function PublicationModal({
           stoppedReason: "Mail 1 was sent, but its follow-ups could not be started. Check Gmail before sending again.",
         });
       }
-      setNotice(data.warning || `Sent to ${(data.to as string[]).join(", ")}`);
+      setSaved(drafts);
+      setNotice(data.warning || `Mail 1 sent to ${(data.to as string[]).join(", ")}. Mails 2 to 4 are saved and will go out on schedule.`);
       setState("sent");
     } catch (e) {
       setError((e as Error).message);
       setState("idle");
     }
+  }
+
+  async function saveLater() {
+    setState("sending");
+    setError("");
+    setNotice("");
+    try {
+      const res = await fetch(`/api/publications/${pub.id}/mails`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ followUps: { "2": drafts[2], "3": drafts[3], "4": drafts[4] } }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not save the mails.");
+      // What the server kept: a mail that went out meanwhile keeps its sent text.
+      const m = data.mails as { mailBodies: Record<string, string> };
+      const next = { ...drafts };
+      for (const n of MAIL_NUMBERS) if (m.mailBodies[String(n)]) next[n] = m.mailBodies[String(n)];
+      setDrafts(next);
+      setSaved(next);
+      setNotice("Saved. These mails will go out as written.");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    setState("idle");
   }
 
   async function stop() {
@@ -456,6 +545,8 @@ function PublicationModal({
     setState("idle");
   }
 
+  const loading = hasOutreach && loadedStep === null;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
@@ -468,7 +559,7 @@ function PublicationModal({
         <div className="flex items-start justify-between gap-4 p-5 border-b border-gray-100">
           <div className="min-w-0">
             <h2 className="font-bold text-rise-black">
-              {outreach ? "Outreach" : "Mail 1"} · {pub.studentName}
+              {outreach ? "Outreach" : "Mails"} · {pub.studentName}
             </h2>
             <p className="text-xs text-rise-brown mt-1">From: {pub.sender}</p>
             {testRecipient ? (
@@ -494,52 +585,103 @@ function PublicationModal({
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto flex-1">
-          {outreach ? (
-            <div className="space-y-3 text-sm">
+        <div className="p-5 overflow-y-auto flex-1 space-y-3">
+          {outreach && (
+            <div className="text-sm space-y-1">
               <p>
                 <span className={`font-medium ${OUTREACH_COLOR[outreach.status]}`}>{outreach.status}</span>
                 {outreach.isTest && <span className="ml-2 text-xs text-amber-700">(test)</span>}
+                <span className="ml-3 text-rise-brown">{outreachLabel(outreach)}</span>
               </p>
-              <p className="text-rise-brown">{outreachLabel(outreach)}</p>
-              <ol className="space-y-1">
-                {[1, 2, 3, 4].map((n) => (
-                  <li key={n} className={n <= outreach.step ? "text-rise-black" : "text-rise-brown"}>
-                    {n <= outreach.step ? "✓" : "○"} Mail {n}
-                    {n > outreach.step && n === outreach.step + 1 && outreach.nextSendAt
-                      ? ` · due ${shortDateTime(outreach.nextSendAt)}`
-                      : ""}
-                  </li>
-                ))}
-              </ol>
               {outreach.stoppedReason && <p className="text-rise-brown">{outreach.stoppedReason}</p>}
-              <p className="text-xs text-rise-brown">
-                Mails 2 to 4 go out by themselves in the same thread, on the schedule set for this
-                portal, and stop as soon as the counselor replies.
-              </p>
             </div>
-          ) : (
-            <>
-              <label className="block text-xs font-medium text-rise-brown mb-1">Subject</label>
-              <input
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                disabled={state === "sent"}
-                className="w-full px-3 py-2 mb-3 rounded-lg border border-gray-200 text-sm focus:border-rise-green focus:outline-none"
-              />
-              <label className="block text-xs font-medium text-rise-brown mb-1">Message (editable)</label>
-              <p className="text-xs text-rise-brown mb-1">
-                Format: [words](https://link) makes a hyperlink, **words** makes bold. Bare links also work.
-              </p>
-              <textarea
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-                disabled={state === "sent"}
-                rows={18}
-                className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:border-rise-green focus:outline-none"
-              />
-            </>
           )}
+
+          <div className="flex items-center justify-between">
+            <p className="text-xs text-rise-brown">
+              Format: [words](https://link) makes a hyperlink, **words** makes bold. Bare links also work.
+            </p>
+            <button
+              type="button"
+              onClick={() => setOpenMails(allOpen ? [] : [...MAIL_NUMBERS])}
+              className="text-xs text-rise-green hover:underline shrink-0 ml-3"
+            >
+              {allOpen ? "Compact all" : "Expand all"}
+            </button>
+          </div>
+
+          {loading ? (
+            <p className="text-sm text-rise-brown">Loading the saved mails…</p>
+          ) : (
+            MAIL_NUMBERS.map((n) => {
+              const isOpen = openMails.includes(n);
+              const wasSent = n <= sentUpTo;
+              // Mail 1 is editable until it is sent; the rest until their own mail goes out.
+              const editable = n === 1 ? !outreach : !wasSent && canEditLater;
+              const placeholder = !testRecipient && hasPlaceholder(drafts[n]);
+              return (
+                <div key={n} className="border border-gray-200 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => toggle(n)}
+                    aria-expanded={isOpen}
+                    className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left"
+                  >
+                    <span className="text-sm font-medium text-rise-black">
+                      {wasSent ? "✓ " : ""}
+                      {MAIL_NAMES[n]}
+                      {wasSent && <span className="ml-2 text-xs font-normal text-rise-green">sent</span>}
+                      {!wasSent && outreach && n === sentUpTo + 1 && outreach.nextSendAt && (
+                        <span className="ml-2 text-xs font-normal text-rise-brown">
+                          due {shortDateTime(outreach.nextSendAt)}
+                        </span>
+                      )}
+                      {placeholder && <span className="ml-2 text-xs font-normal text-amber-700">link missing</span>}
+                    </span>
+                    <span className="text-rise-brown text-xs">{isOpen ? "▲" : "▼"}</span>
+                  </button>
+                  {isOpen && (
+                    <div className="px-4 pb-4 space-y-2">
+                      <label className="block text-xs font-medium text-rise-brown">Subject</label>
+                      {n === 1 ? (
+                        <input
+                          value={subject}
+                          onChange={(e) => setSubject(e.target.value)}
+                          disabled={!editable}
+                          className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:border-rise-green focus:outline-none disabled:bg-gray-50"
+                        />
+                      ) : (
+                        <p className="px-3 py-2 rounded-lg bg-gray-50 text-sm text-rise-brown">
+                          {followUpSubject(subject)}{" "}
+                          <span className="text-xs">(same thread as mail 1)</span>
+                        </p>
+                      )}
+                      <label className="block text-xs font-medium text-rise-brown">
+                        Message{editable ? " (editable)" : wasSent ? " (as sent)" : ""}
+                      </label>
+                      <textarea
+                        value={drafts[n]}
+                        onChange={(e) => setDraft(n, e.target.value)}
+                        disabled={!editable}
+                        rows={n === 1 ? 14 : 10}
+                        className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:border-rise-green focus:outline-none disabled:bg-gray-50"
+                      />
+                      {placeholder && (
+                        <p className="text-xs text-amber-700">
+                          A [bracketed link] is still here. Replace it with the real link before this mail can go out.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+
+          <p className="text-xs text-rise-brown">
+            Mails 2 to 4 go out by themselves in the same thread, exactly as written here, on the
+            schedule set for this portal, and stop as soon as the counselor replies.
+          </p>
         </div>
 
         <div className="flex items-center justify-end gap-3 p-4 border-t border-gray-100">
@@ -555,16 +697,25 @@ function PublicationModal({
               disabled={busy}
               className="px-4 py-2 text-sm font-medium text-red-700 border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-40"
             >
-              {busy ? "Stopping…" : "Stop sequence"}
+              Stop sequence
+            </button>
+          )}
+          {outreach?.status === "Active" && (
+            <button
+              onClick={saveLater}
+              disabled={busy || loading || !dirty || [2, 3, 4].some((n) => !drafts[n as 2 | 3 | 4].trim())}
+              className="px-4 py-2 text-sm font-medium text-white bg-rise-green rounded-lg hover:bg-rise-green/90 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {busy ? "Saving…" : "Save mails 2 to 4"}
             </button>
           )}
           {!outreach && state !== "sent" && (
             <button
               onClick={send}
-              disabled={busy || !subject.trim() || !body.trim()}
+              disabled={busy || !subject.trim() || MAIL_NUMBERS.some((n) => !drafts[n].trim())}
               className="px-4 py-2 text-sm font-medium text-white bg-rise-green rounded-lg hover:bg-rise-green/90 disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              {busy ? "Sending…" : "Send mail"}
+              {busy ? "Sending…" : "Send Mail"}
             </button>
           )}
         </div>

@@ -41,7 +41,7 @@ function row(over: Record<string, unknown> = {}) {
     id: "row1", paperId: "paper1", sender: "Muskaan", toEmail: "counselor@school.org",
     counselorName: "Amna Khan", studentName: "Ashwin Rao", paperUrl: "https://journal.org/p",
     firstSubject: "Your student Ashwin Rao just published a research paper",
-    threadId: "thread1", firstMessageId: "<m1@x>", step: 1, isTest: false, ...over,
+    threadId: "thread1", firstMessageId: "<m1@x>", step: 1, isTest: false, mailBodies: {}, ...over,
   };
 }
 const ours = { from: "Muskaan <muskaan@riseresearch.com>", labelIds: ["SENT"] };
@@ -189,6 +189,23 @@ describe("runPublicationFollowups", () => {
     const r = await runPublicationFollowups(MONDAY);
     expect(sendEmail).not.toHaveBeenCalled();
     expect(releaseClaim).toHaveBeenCalledWith("row1");
+    expect(r.skipped).toBe(1);
+  });
+
+  it("sends the mail as the team edited and saved it, not the standard wording", async () => {
+    claimDue.mockResolvedValue([row({ step: 2, mailBodies: { "3": "Our own **third** mail, see [here](https://x.org/b)" } })]);
+    const r = await runPublicationFollowups(MONDAY);
+    expect(r.sent).toBe(1);
+    const mail = sendEmail.mock.calls[0][0];
+    expect(mail.body).toBe("Our own third mail, see here (https://x.org/b)");
+    expect(mail.html).toContain("<strong>third</strong>");
+    expect(mail.body).not.toContain("buried");
+  });
+
+  it("holds a saved mail that still has a link placeholder", async () => {
+    claimDue.mockResolvedValue([row({ step: 2, mailBodies: { "3": "see [brochure link]" } })]);
+    const r = await runPublicationFollowups(MONDAY);
+    expect(sendEmail).not.toHaveBeenCalled();
     expect(r.skipped).toBe(1);
   });
 
