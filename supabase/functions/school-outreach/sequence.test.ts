@@ -45,6 +45,12 @@ describe("decide", () => {
     expect(decide([ours(14)], ist(15))).toEqual({ action: "wait", step: 1, nextSendAt: ist(17), checkAt: ist(16) });
   });
 
+  it("follows the lead's own gaps", () => {
+    expect(decide([ours(14)], ist(17), [5, 1])).toMatchObject({ action: "wait", nextSendAt: ist(21) });
+    expect(decide([ours(14)], ist(15), [1, 3])).toMatchObject({ action: "send", step: 2 });
+    expect(decide([ours(14), ours(17)], ist(18), [3, 1])).toMatchObject({ action: "send", step: 3 });
+  });
+
   it("counts the emails from the thread, so a send that was not saved is not repeated", () => {
     expect(decide([ours(14), ours(17)], ist(17))).toMatchObject({ action: "wait", step: 2, nextSendAt: ist(22) });
     expect(decide([ours(14), ours(17)], ist(22))).toMatchObject({ action: "send", step: 3, references: ["<m14@mail>", "<m17@mail>"] });

@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import Pagination from "@/components/Pagination";
 import { pageCount } from "@/lib/pagination";
 import type { OutreachLead } from "@/lib/school-outreach";
+import EmailReviewDialog from "./EmailReviewDialog";
+import { defaultContent, SENDERS, type EmailContent } from "../../../../../supabase/functions/school-outreach/email";
 import {
   OUTREACH_ASSIGNEES,
   OUTREACH_EMAIL_COUNT,
@@ -173,6 +175,12 @@ function ConfirmDialog({
   );
 }
 
+/** Emails edited but not sent yet, with the base template they were written from. */
+interface EmailDraft {
+  base: string;
+  content: EmailContent;
+}
+
 /** One POC field: an input until the outreach is sent, then read-only text. */
 function PocField({
   value,
@@ -216,6 +224,8 @@ function LeadRow({
   lead,
   poc,
   onPocChange,
+  draft,
+  onDraftChange,
   sendingEnabled,
   onView,
 }: {
@@ -223,6 +233,9 @@ function LeadRow({
   /** What has been typed so far; kept by the parent so filtering does not lose it. */
   poc: PocDetails;
   onPocChange: (poc: PocDetails) => void;
+  /** Kept by the parent too, for the same reason. */
+  draft: EmailDraft | undefined;
+  onDraftChange: (draft: EmailDraft) => void;
   sendingEnabled: boolean;
   onView: () => void;
 }) {
@@ -236,13 +249,23 @@ function LeadRow({
 
   const sent = lead.sentAt !== null || sentNow;
   const blocked = sendBlockReason({ ...poc, sent }) ?? (sendingEnabled ? null : SENDING_OFF);
+  const baseContent = defaultContent(SENDERS[lead.assignedTo], {
+    studentName: lead.studentName,
+    grade: lead.grade,
+    school: lead.school,
+    pocName: poc.pocName,
+  });
+  const base = JSON.stringify(baseContent);
+  // A draft is dropped if the details it was written from (the counselor's
+  // name, the school) have changed since.
+  const content = draft?.base === base ? draft.content : baseContent;
   const update = (field: keyof PocDetails) => (value: string) => {
     setError(null);
     onPocChange({ ...poc, [field]: value });
   };
 
+  // The popup stays open until Email 1 is out, so a failure does not lose the edits.
   async function send() {
-    setConfirming(null);
     if (blocked || sending) return;
     setSending(true);
     setError(null);
@@ -250,13 +273,16 @@ function LeadRow({
       const res = await fetch(`/api/school-outreach/${encodeURIComponent(lead.id)}/send`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(poc),
+        body: JSON.stringify({ ...poc, content }),
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
         setError(data.error ?? "Sending failed. Try again.");
+        // The lead may be queued or Failed now; show what was recorded.
+        router.refresh();
         return;
       }
+      setConfirming(null);
       setSentNow(true);
       router.refresh();
     } catch {
@@ -376,11 +402,14 @@ function LeadRow({
             <span title={blocked ?? undefined}>
               <button
                 type="button"
-                onClick={() => setConfirming("send")}
+                onClick={() => {
+                  setError(null);
+                  setConfirming("send");
+                }}
                 disabled={blocked !== null || sending}
                 className="px-3 py-1.5 text-xs font-medium rounded-lg bg-rise-green text-white hover:bg-rise-green/90 transition-colors disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed"
               >
-                {sending ? "Sending…" : "Send"}
+                {sending ? "Sending…" : "Review & send"}
               </button>
             </span>
           )}
@@ -393,11 +422,22 @@ function LeadRow({
           </button>
         </div>
         {confirming === "send" && (
-          <ConfirmDialog
-            message={`Start the ${OUTREACH_EMAIL_COUNT}-email outreach sequence to ${poc.pocEmail.trim()} from ${lead.assignedTo}'s inbox?\n\nEmail 1 goes out now; the follow-ups stop if they reply.`}
-            confirmLabel="Send"
-            onConfirm={send}
-            onCancel={() => setConfirming(null)}
+          <EmailReviewDialog
+            studentName={lead.studentName}
+            toName={poc.pocName.trim()}
+            toEmail={poc.pocEmail.trim()}
+            from={lead.assignedTo}
+            content={content}
+            base={baseContent}
+            onChange={(next) => {
+              setError(null);
+              onDraftChange({ base, content: next });
+            }}
+            sending={sending}
+            sent={sent}
+            error={error}
+            onSend={send}
+            onClose={() => setConfirming(null)}
           />
         )}
         {confirming === "stop" && (
@@ -495,6 +535,7 @@ export default function SchoolOutreachClient({
   const [status, setStatus] = useState<OutreachStatus | "all">("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, PocDetails>>({});
+  const [emailDrafts, setEmailDrafts] = useState<Record<string, EmailDraft>>({});
   const [page, setPage] = useState(1);
   const tableRef = useRef<HTMLDivElement>(null);
 
@@ -637,6 +678,8 @@ export default function SchoolOutreachClient({
                   }
                 }
                 onPocChange={(poc) => setDrafts((prev) => ({ ...prev, [lead.id]: poc }))}
+                draft={emailDrafts[lead.id]}
+                onDraftChange={(draft) => setEmailDrafts((prev) => ({ ...prev, [lead.id]: draft }))}
                 sendingEnabled={sendingEnabled}
                 onView={() => setSelectedId(lead.id)}
               />

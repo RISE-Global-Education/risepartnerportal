@@ -14,7 +14,7 @@
 // OUTREACH_{NICKI,MUSKAAN}_FROM. SUPABASE_DB_URL is provided by Supabase.
 
 import postgres from "npm:postgres@3.4.5";
-import { body, rawEmail, SENDERS, subject, type Assignee } from "./email.ts";
+import { defaultContent, parseContent, rawEmail, SENDERS, toHtml, type Assignee, type EmailContent } from "./email.ts";
 import { Gmail, GmailError } from "./gmail.ts";
 import { decide, nextSendAt } from "./sequence.ts";
 
@@ -38,6 +38,8 @@ interface Lead {
   student_name: string;
   student_grade: string;
   school_name: string;
+  /** The emails as approved at Send; null on rows queued before they were saved. */
+  email_content: unknown;
   thread_id: string | null;
   sent_at: Date;
   attempts: number;
@@ -65,7 +67,7 @@ function inboxFor(assignee: Assignee): Inbox | null {
 
 const LEAD_COLUMNS = sql`id, program_id, assigned_to, poc_name, poc_email,
   coalesce(student_name, '') AS student_name, coalesce(student_grade, '') AS student_grade,
-  coalesce(school_name, '') AS school_name, thread_id, sent_at, attempts`;
+  coalesce(school_name, '') AS school_name, email_content, thread_id, sent_at, attempts`;
 
 /**
  * Takes due follow-ups, marking them, so overlapping runs never take one twice.
@@ -125,8 +127,18 @@ async function saveWithRetry(lead: Lead, update: Update): Promise<boolean> {
 
 // ---------------------------------------------------------------------- work
 
-function emailInfo(lead: Lead) {
-  return { studentName: lead.student_name, grade: lead.student_grade, school: lead.school_name, pocName: lead.poc_name };
+/**
+ * What this lead is sent. A saved copy that cannot be read is an error, never
+ * swapped for the base template: the admin approved different words.
+ */
+function contentFor(lead: Lead): EmailContent {
+  if (lead.email_content == null) {
+    const info = { studentName: lead.student_name, grade: lead.student_grade, school: lead.school_name, pocName: lead.poc_name };
+    return defaultContent(SENDERS[lead.assigned_to], info);
+  }
+  const parsed = parseContent(lead.email_content);
+  if (!parsed.ok) throw new Error(`The saved emails cannot be used: ${parsed.error}`);
+  return parsed.value;
 }
 
 /** After any email goes out: look again in a day. */
@@ -136,26 +148,29 @@ function afterSend(now: Date) {
 
 /** A follow-up run on a lead that already has its thread (Email 1 went out). */
 async function processLead(lead: Lead & { thread_id: string }, inbox: Inbox, now: Date): Promise<Update> {
-  const sender = SENDERS[lead.assigned_to]!;
-  const info = emailInfo(lead);
+  const content = contentFor(lead);
   const sent = afterSend(now);
 
   const thread = await inbox.gmail.thread(lead.thread_id);
   const elsewhere = await inbox.gmail.messagesFrom(lead.poc_email, lead.sent_at);
-  const decision = decide([...thread, ...elsewhere.filter((m) => !thread.some((t) => t.id === m.id))], now);
+  const decision = decide(
+    [...thread, ...elsewhere.filter((m) => !thread.some((t) => t.id === m.id))],
+    now,
+    content.gapDays
+  );
 
   switch (decision.action) {
     case "send": {
       const raw = rawEmail({
         from: inbox.from,
         to: lead.poc_email,
-        subject: `Re: ${subject(lead.school_name)}`,
-        html: body(decision.step, sender, info),
+        subject: `Re: ${content.subject}`,
+        html: toHtml(content.emails[decision.step - 1]),
         inReplyTo: decision.inReplyTo,
         references: decision.references,
       });
       await inbox.gmail.send(raw, lead.thread_id);
-      return { ...sent, step: decision.step, next_send_at: nextSendAt(decision.step, now) };
+      return { ...sent, step: decision.step, next_send_at: nextSendAt(decision.step, now, content.gapDays) };
     }
     case "finish":
       return {
@@ -194,8 +209,7 @@ async function run(): Promise<void> {
     const inbox = inboxes.get(lead.assigned_to);
     const problem =
       blocked.get(lead.assigned_to) ??
-      (!inbox ? `${lead.assigned_to}'s Gmail is not set up.` : null) ??
-      (!SENDERS[lead.assigned_to] ? `${lead.assigned_to}'s email signature is not set up.` : null);
+      (!inbox ? `${lead.assigned_to}'s Gmail is not set up.` : null);
 
     let update: Update;
     if (problem) {
@@ -241,13 +255,12 @@ async function sendFirst(programId: string): Promise<FirstResult> {
 
   const inbox = inboxFor(lead.assigned_to);
   if (!inbox) return notSent(`${lead.assigned_to}'s Gmail is not set up.`);
-  const sender = SENDERS[lead.assigned_to];
-  if (!sender) return notSent(`${lead.assigned_to}'s email signature is not set up.`);
-
   const now = new Date();
   let threadId: string;
+  let content: EmailContent;
   try {
-    const raw = rawEmail({ from: inbox.from, to: lead.poc_email, subject: subject(lead.school_name), html: body(1, sender, emailInfo(lead)) });
+    content = contentFor(lead);
+    const raw = rawEmail({ from: inbox.from, to: lead.poc_email, subject: content.subject, html: toHtml(content.emails[0]) });
     threadId = await inbox.gmail.send(raw);
   } catch (err) {
     console.error(`[school-outreach] Email 1 ${lead.program_id}`, err);
@@ -258,7 +271,7 @@ async function sendFirst(programId: string): Promise<FirstResult> {
     return { status: "unknown", error };
   }
 
-  const saved = await saveWithRetry(lead, { ...afterSend(now), thread_id: threadId, step: 1, next_send_at: nextSendAt(1, now) });
+  const saved = await saveWithRetry(lead, { ...afterSend(now), thread_id: threadId, step: 1, next_send_at: nextSendAt(1, now, content.gapDays) });
   if (!saved) return { status: "unknown", error: "Email 1 was sent, but saving it failed. The follow-ups will not go out." };
   return { status: "sent" };
 }

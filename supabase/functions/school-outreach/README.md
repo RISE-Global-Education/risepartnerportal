@@ -1,14 +1,16 @@
 # school-outreach Edge Function
 
 Sends the School Counselor Outreach emails from Nicki's or Muskaan's Gmail.
-There are three emails, three business days apart, and the sequence stops when the counselor replies.
+There are three emails, three business days apart by default, and the sequence stops when the counselor replies.
+
+At Send, the portal shows all three emails for the admin to edit (text, subject and the days between them). The approved copy is saved in `school_counselor_outreach.email_content` and cannot be changed afterwards. The base template never changes.
 
 | File | What |
 |---|---|
 | `index.ts` | Entry point, database, the loop over due leads (Deno) |
 | `gmail.ts` | Gmail REST client: token refresh, retries, send, read thread |
 | `sequence.ts` | Business days, reply detection, what to do next (tested) |
-| `email.ts` | The three emails, sender signatures, raw message (tested) |
+| `email.ts` | Base template, sender signatures, checks on an edited copy, raw message (tested). The portal imports it too |
 
 **How it works:**
 
@@ -37,10 +39,14 @@ The function is deployed in Supabase as **`Portal-school-outreach`**, so its URL
 
 Then create the two vault secrets (`school_outreach_function_url`, `school_outreach_function_secret`) and run `scripts/school-outreach-sequence.sql`. On the portal, set `SCHOOL_OUTREACH_FUNCTION_URL` and `SCHOOL_OUTREACH_FUNCTION_SECRET`.
 
-Fill in `SENDERS.Nicki` in `email.ts` first. Until then her leads wait.
+When upgrading a live setup to editable emails, the order matters:
+
+1. Run `scripts/school-outreach-email-content.sql`.
+2. Deploy this function. An older function ignores the admin's edits.
+3. Deploy the portal.
 
 ## Failures
 
-- **Inbox problem** (Gmail or signature not set up, token refused, daily limit): the lead waits an hour, and no attempt is counted.
+- **Inbox problem** (Gmail not set up, token refused, daily limit): the lead waits an hour, and no attempt is counted.
 - **Anything else:** retried after 1 hour, then 2 hours. The lead is **Failed** after 3 tries. `last_error` shows in the portal.
 - **Send timeout:** a send is never retried after a timeout, because it may have gone out. The next run sees it in the thread.

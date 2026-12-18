@@ -2,8 +2,9 @@
 // The Gmail thread is the source of truth: our own messages in it say how many
 // emails went out and when. Pure (no Deno, no network), so Vitest covers it.
 
+import { DEFAULT_GAP_DAYS } from "./email.ts";
+
 export const EMAIL_COUNT = 3;
-const BUSINESS_DAYS_BETWEEN = 3;
 const WATCH_DAYS_AFTER_LAST = 14;
 
 const DAY_MS = 86_400_000;
@@ -29,9 +30,9 @@ export function addBusinessDays(from: Date, days: number): Date {
   return new Date(time);
 }
 
-/** When the email after `step` is due, if there is one. */
-export function nextSendAt(step: number, sentAt: Date): Date | null {
-  return step < EMAIL_COUNT ? addBusinessDays(sentAt, BUSINESS_DAYS_BETWEEN) : null;
+/** When the email after `step` is due, if there is one. `gapDays` is the lead's own. */
+export function nextSendAt(step: number, sentAt: Date, gapDays: readonly number[] = DEFAULT_GAP_DAYS): Date | null {
+  return step < EMAIL_COUNT ? addBusinessDays(sentAt, gapDays[step - 1]) : null;
 }
 
 const isBounce = (m: Mail) => /\b(mailer-daemon|postmaster)@/i.test(m.headers["from"] ?? "");
@@ -55,7 +56,11 @@ export type Decision =
  * message from the counselor in another thread). Checks at least daily, so a
  * reply shows in the portal within a day.
  */
-export function decide(messages: Mail[], now: Date): Decision {
+export function decide(
+  messages: Mail[],
+  now: Date,
+  gapDays: readonly number[] = DEFAULT_GAP_DAYS
+): Decision {
   // Bounces are picked out before auto-replies are dropped: a delivery failure
   // notice usually carries Auto-Submitted: auto-replied.
   const theirs = messages.filter((m) => !m.ours);
@@ -75,7 +80,7 @@ export function decide(messages: Mail[], now: Date): Decision {
     return { action: "wait", step: ours.length, nextSendAt: null, checkAt: watchUntil < tomorrow ? watchUntil : tomorrow };
   }
 
-  const due = nextSendAt(ours.length, last.date)!;
+  const due = nextSendAt(ours.length, last.date, gapDays)!;
   if (due <= now) {
     const ids = ours.map((m) => m.headers["message-id"]).filter((id): id is string => !!id);
     return { action: "send", step: ours.length + 1, inReplyTo: ids[ids.length - 1] ?? null, references: ids };

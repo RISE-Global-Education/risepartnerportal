@@ -10,6 +10,7 @@ import {
 } from "@/lib/school-outreach";
 import { isOutreachFunctionConfigured, sendFirstEmail } from "@/lib/school-outreach-function";
 import { parsePocDetails } from "@/lib/school-outreach-rules";
+import { parseContent } from "../../../../../../supabase/functions/school-outreach/email";
 
 // The ID only ever reaches SQL as a parameter, so this is a sanity bound, not a
 // safety check: a real program ID is short, printable text.
@@ -20,11 +21,11 @@ export const maxDuration = 60;
 
 /**
  * Starts a Direct lead's school counselor outreach: saves the POC the admin
- * entered, then has the school-outreach Edge Function send Email 1 right away.
- * pg_cron sends Emails 2 and 3 later. Body: { pocName, pocDesignation, pocEmail }.
+ * entered and the emails they approved, then has the school-outreach Edge Function send Email 1 right away.
+ * pg_cron sends Emails 2 and 3 later. Body: { pocName, pocDesignation, pocEmail, content: { subject, emails, gapDays } }.
  *
  * The student's details are read from the database here, never taken from
- * the request, so only the three POC fields come from the browser.
+ * the request, so only the POC fields and the emails come from the browser.
  */
 export async function POST(
   req: NextRequest,
@@ -47,6 +48,8 @@ export async function POST(
   }
   const poc = parsePocDetails(body ?? {});
   if (!poc.ok) return NextResponse.json({ error: poc.error }, { status: 400 });
+  const content = parseContent(body?.content);
+  if (!content.ok) return NextResponse.json({ error: content.error }, { status: 400 });
 
   if (!isOutreachFunctionConfigured()) {
     return NextResponse.json({ error: "Sending is not set up yet." }, { status: 503 });
@@ -71,7 +74,17 @@ export async function POST(
     );
   }
 
-  if (!(await queueOutreach(lead, poc.value))) {
+  let queued;
+  try {
+    queued = await queueOutreach(lead, poc.value, content.value);
+  } catch (err) {
+    if (err instanceof OutreachTableMissingError) {
+      console.error("[School outreach]", err.message);
+      return NextResponse.json({ error: "Sending is not set up yet." }, { status: 503 });
+    }
+    throw err;
+  }
+  if (!queued) {
     return NextResponse.json({ error: "Outreach was already sent for this student." }, { status: 409 });
   }
 

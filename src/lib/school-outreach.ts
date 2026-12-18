@@ -20,6 +20,7 @@ import {
   type OutreachStatus,
   type PocDetails,
 } from "./school-outreach-rules";
+import type { EmailContent } from "../../supabase/functions/school-outreach/email";
 
 // Data for the School Counselor Outreach tab (Partners section, admin only),
 // from the RISE LMS database (Supabase). Server-only.
@@ -201,7 +202,7 @@ export async function getSchoolOutreachLeads(): Promise<{ leads: OutreachLead[];
 export class OutreachTableMissingError extends Error {
   constructor() {
     super(
-      `${O.table} is not set up: apply scripts/create-school-counselor-outreach.sql, then scripts/school-outreach-sequence.sql.`
+      `${O.table} is not set up: apply scripts/create-school-counselor-outreach.sql, scripts/school-outreach-sequence.sql, then scripts/school-outreach-email-content.sql.`
     );
   }
 }
@@ -232,18 +233,23 @@ export async function isUnsubscribed(email: string): Promise<boolean> {
 /**
  * Queues the email sequence for a lead: the Edge Function picks the row up
  * (step 0, due now) and sends Email 1. What the emails say about the student
- * is copied here so all three agree. Returns false if the lead was already
+ * is copied here so all three agree, along with the emails as the admin
+ * approved them, which cannot be changed afterwards. Returns false if the lead was already
  * queued: the unique program_id guards against a double click or two people
  * sending at once.
  */
-export async function queueOutreach(lead: OutreachLead, poc: PocDetails): Promise<boolean> {
+export async function queueOutreach(
+  lead: OutreachLead,
+  poc: PocDetails,
+  content: EmailContent
+): Promise<boolean> {
   const rows = await mutate(
     `INSERT INTO ${O.table} (
        ${O.programId}, ${O.pocName}, ${O.pocDesignation}, ${O.pocEmail}, ${O.assignedTo},
-       ${O.studentName}, ${O.studentGrade}, ${O.schoolName},
+       ${O.studentName}, ${O.studentGrade}, ${O.schoolName}, ${O.emailContent},
        ${O.outreachStatus}, ${O.step}, ${O.nextCheckAt}
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'In Progress', 0, NULL)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 'In Progress', 0, NULL)
      ON CONFLICT (${O.programId}) DO NOTHING
      RETURNING ${O.programId}`,
     [
@@ -255,8 +261,13 @@ export async function queueOutreach(lead: OutreachLead, poc: PocDetails): Promis
       lead.studentName,
       lead.grade,
       lead.school,
+      JSON.stringify(content),
     ]
-  );
+  ).catch((err) => {
+    // The column is added by hand (scripts/school-outreach-email-content.sql).
+    if ((err as { code?: unknown })?.code === UNDEFINED_COLUMN) throw new OutreachTableMissingError();
+    throw err;
+  });
   return rows.length > 0;
 }
 

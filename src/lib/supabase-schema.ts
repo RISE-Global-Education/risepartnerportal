@@ -122,6 +122,7 @@ export const SCHOOL_COUNSELOR_OUTREACH = {
   studentName: "student_name", // copied from the LMS at Send, so the 3 emails agree
   studentGrade: "student_grade",
   schoolName: "school_name",
+  emailContent: "email_content", // jsonb: the emails and gaps approved at Send (school-outreach-email-content.sql)
   nextSendAt: "next_send_at",
   nextCheckAt: "next_check_at", // when the function next looks at the lead; null = finished
   repliedAt: "replied_at",
