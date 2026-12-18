@@ -112,9 +112,22 @@ export const SCHOOL_COUNSELOR_OUTREACH = {
   pocDesignation: "poc_designation",
   pocEmail: "poc_email",
   assignedTo: "assigned_to", // Nicki | Muskaan: whose inbox the sequence went out from
-  outreachStatus: "outreach_status", // Pending | In Progress | Completed, set by Make's callback
-  sentAt: "sent_at",
+  outreachStatus: "outreach_status", // see OUTREACH_STATUSES; set by the school-outreach Edge Function
+  sentAt: "sent_at", // when Send was clicked
   statusUpdatedAt: "status_updated_at",
+  // The sequence (scripts/school-outreach-sequence.sql). Written by the Edge
+  // Function in supabase/functions/school-outreach; the portal writes only the
+  // queued row and Stop.
+  step: "step", // last email sent: 0 queued, 1-3 (counted from the Gmail thread)
+  studentName: "student_name", // copied from the LMS at Send, so the 3 emails agree
+  studentGrade: "student_grade",
+  schoolName: "school_name",
+  nextSendAt: "next_send_at",
+  nextCheckAt: "next_check_at", // when the function next looks at the lead; null = finished
+  repliedAt: "replied_at",
+  lastError: "last_error",
+  threadId: "thread_id", // Gmail thread of Email 1; null until it is sent
+  processingAt: "processing_at", // set while the Edge Function works on the lead
 } as const;
 
 export const COUNSELOR_CONVERSATIONS = {

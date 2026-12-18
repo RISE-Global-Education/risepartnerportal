@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { getSchoolOutreachLeads } from "@/lib/school-outreach";
-import { getOutreachWebhookConfig } from "@/lib/school-outreach-webhook";
+import { isOutreachFunctionConfigured } from "@/lib/school-outreach-function";
 import SchoolOutreachClient from "./SchoolOutreachClient";
 
 // Admin (CEO) view only. The middleware has already checked the admin cookie
@@ -13,14 +13,14 @@ export default async function SchoolOutreachPage({
   const { secret } = await params;
   if (secret !== process.env.DASHBOARD_SECRET) notFound();
 
-  const leads = await getSchoolOutreachLeads();
+  const { leads, ready } = await getSchoolOutreachLeads();
   const countries = Array.from(new Set(leads.map((l) => l.country).filter(Boolean))).sort();
 
   return (
     <SchoolOutreachClient
       leads={leads}
       countries={countries}
-      sendingEnabled={getOutreachWebhookConfig() !== null}
+      sendingEnabled={ready && isOutreachFunctionConfigured()}
     />
   );
 }

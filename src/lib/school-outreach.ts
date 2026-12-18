@@ -7,7 +7,7 @@ import {
   STUDENT_DETAILS,
   TABLES,
 } from "./lms-schema";
-import { SCHOOL_COUNSELOR_OUTREACH as O } from "./supabase-schema";
+import { EMAIL_UNSUBSCRIBES, SCHOOL_COUNSELOR_OUTREACH as O } from "./supabase-schema";
 import {
   assignOutreachLead,
   cleanCity,
@@ -16,7 +16,6 @@ import {
   gradeLabel,
   isOutreachAssignee,
   isOutreachStatus,
-  statusesThatMayMoveTo,
   type OutreachAssignee,
   type OutreachStatus,
   type PocDetails,
@@ -33,7 +32,10 @@ import {
 //   profiles                   the student's full_name (programs.student_id)
 //   student_details            country_of_residence, current_grade, school_name (fallback)
 //   parent_details             city_of_residence, on the parent's profile (programs.parent_id)
-//   school_counselor_outreach  the POC, assignee and status, once Send is clicked
+//   school_counselor_outreach  the POC, assignee and sequence, once Send is clicked
+//
+// Send only queues the lead here. The emails are sent, and the status moved
+// on, by the school-outreach Edge Function (supabase/functions/school-outreach).
 
 /** The Counselor DB record whose Partner Name is "Direct". */
 const DIRECT_COUNSELOR_ID = "PR1125";
@@ -59,6 +61,13 @@ export interface OutreachLead {
   status: OutreachStatus;
   /** When Send was clicked (ISO), or null if it has not been. */
   sentAt: string | null;
+  /** The last email sent: 0 while queued, then 1 to 3. */
+  step: number;
+  /** When the next email is due (ISO), while one is. */
+  nextSendAt: string | null;
+  repliedAt: string | null;
+  /** Why the last attempt failed or is waiting, if it did. */
+  lastError: string | null;
 }
 
 interface LeadRow {
@@ -75,30 +84,36 @@ interface LeadRow {
   assigned_to: unknown;
   outreach_status: unknown;
   sent_at: unknown;
+  step: unknown;
+  next_send_at: unknown;
+  replied_at: unknown;
+  last_error: unknown;
   [key: string]: unknown;
 }
 
 const P = PROGRAMS;
 const SD = STUDENT_DETAILS;
 
-// Postgres "undefined_table": school_counselor_outreach has not been created
-// yet (scripts/create-school-counselor-outreach.sql is applied by hand).
+// Postgres "undefined_table" / "undefined_column": the outreach table, or the
+// sequence columns, are not there yet (scripts/create-school-counselor-outreach.sql
+// and scripts/school-outreach-sequence.sql are applied by hand).
 const UNDEFINED_TABLE = "42P01";
+const UNDEFINED_COLUMN = "42703";
 
-function isMissingOutreachTable(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    (err as { code?: unknown }).code === UNDEFINED_TABLE &&
-    String((err as { message?: unknown }).message).includes(O.table)
-  );
+function isMissingOutreachSchema(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const { code, message } = err as { code?: unknown; message?: unknown };
+  if (code === UNDEFINED_TABLE) return String(message).includes(O.table);
+  // Only the outreach table's columns are read through the "o." alias.
+  return code === UNDEFINED_COLUMN && /\bo\./.test(String(message));
 }
 
-// Until the outreach table exists, its columns read as null: every lead is
+// Until the outreach table is set up, its columns read as null: every lead is
 // Pending and unsent, and the tab still works.
 const NO_OUTREACH_COLUMNS = `
       NULL AS poc_name, NULL AS poc_designation, NULL AS poc_email,
-      NULL AS assigned_to, NULL AS outreach_status, NULL AS sent_at`;
+      NULL AS assigned_to, NULL AS outreach_status, NULL AS sent_at,
+      NULL AS step, NULL AS next_send_at, NULL AS replied_at, NULL AS last_error`;
 
 const OUTREACH_COLUMNS = `
       o.${O.pocName} AS poc_name,
@@ -106,7 +121,11 @@ const OUTREACH_COLUMNS = `
       o.${O.pocEmail} AS poc_email,
       o.${O.assignedTo} AS assigned_to,
       o.${O.outreachStatus} AS outreach_status,
-      o.${O.sentAt} AS sent_at`;
+      o.${O.sentAt} AS sent_at,
+      o.${O.step} AS step,
+      o.${O.nextSendAt} AS next_send_at,
+      o.${O.repliedAt} AS replied_at,
+      o.${O.lastError} AS last_error`;
 
 // A few student profiles have two student_details rows, so the lateral join
 // takes one per profile (preferring a row with a country and school) rather
@@ -156,24 +175,34 @@ function toLead(row: LeadRow): OutreachLead {
     assignedTo: isOutreachAssignee(row.assigned_to) ? row.assigned_to : assignOutreachLead(country),
     status: isOutreachStatus(row.outreach_status) ? row.outreach_status : "Pending",
     sentAt,
+    step: Number(row.step) || 0,
+    nextSendAt: toIso(row.next_send_at),
+    repliedAt: toIso(row.replied_at),
+    lastError: cleanText(row.last_error) || null,
   };
 }
 
-/** Every Direct lead, newest first. Cached; Send and status updates refresh it. */
-export async function getSchoolOutreachLeads(): Promise<OutreachLead[]> {
+/**
+ * Every Direct lead, newest first, and whether sending is set up (the outreach
+ * table and its sequence columns exist). Cached; Send and Stop refresh it.
+ */
+export async function getSchoolOutreachLeads(): Promise<{ leads: OutreachLead[]; ready: boolean }> {
   const params = [DIRECT_COUNSELOR_ID];
   try {
-    return (await query<LeadRow>(CACHE_TAG, leadsSql(false), params)).map(toLead);
+    return { leads: (await query<LeadRow>(CACHE_TAG, leadsSql(false), params)).map(toLead), ready: true };
   } catch (err) {
-    if (!isMissingOutreachTable(err)) throw err;
-    return (await query<LeadRow>(CACHE_TAG, leadsSql(false, false), params)).map(toLead);
+    if (!isMissingOutreachSchema(err)) throw err;
+    const rows = await query<LeadRow>(CACHE_TAG, leadsSql(false, false), params);
+    return { leads: rows.map(toLead), ready: false };
   }
 }
 
-/** Sending needs school_counselor_outreach, which is created by hand. */
+/** Sending needs school_counselor_outreach and its sequence columns, created by hand. */
 export class OutreachTableMissingError extends Error {
   constructor() {
-    super(`${O.table} does not exist yet: apply scripts/create-school-counselor-outreach.sql.`);
+    super(
+      `${O.table} is not set up: apply scripts/create-school-counselor-outreach.sql, then scripts/school-outreach-sequence.sql.`
+    );
   }
 }
 
@@ -186,57 +215,82 @@ export async function getSchoolOutreachLead(programId: string): Promise<Outreach
     const rows = await mutate<LeadRow>(leadsSql(true), [DIRECT_COUNSELOR_ID, programId]);
     return rows[0] ? toLead(rows[0]) : null;
   } catch (err) {
-    if (isMissingOutreachTable(err)) throw new OutreachTableMissingError();
+    if (isMissingOutreachSchema(err)) throw new OutreachTableMissingError();
     throw err;
   }
 }
 
-/**
- * Records that outreach is being sent for a program, before the webhook is
- * called. Returns false if it was already recorded: the unique program_id
- * makes this the guard against a double click or two people sending at once.
- */
-export async function claimOutreachSend(
-  programId: string,
-  poc: PocDetails,
-  assignedTo: OutreachAssignee
-): Promise<boolean> {
+/** True when the address is on the Unsubscribe List. */
+export async function isUnsubscribed(email: string): Promise<boolean> {
   const rows = await mutate(
-    `INSERT INTO ${O.table} (${O.programId}, ${O.pocName}, ${O.pocDesignation}, ${O.pocEmail}, ${O.assignedTo})
-     VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (${O.programId}) DO NOTHING
-     RETURNING ${O.programId}`,
-    [programId, poc.pocName, poc.pocDesignation, poc.pocEmail, assignedTo]
+    `SELECT 1 FROM ${EMAIL_UNSUBSCRIBES.table} WHERE lower(${EMAIL_UNSUBSCRIBES.email}) = lower($1) LIMIT 1`,
+    [email]
   );
   return rows.length > 0;
 }
 
-/** Undoes a claim when the webhook call failed, so Send can be tried again. Only an untouched (Pending) claim is removed. */
-export async function releaseOutreachSend(programId: string): Promise<void> {
-  await mutate(
-    `DELETE FROM ${O.table} WHERE ${O.programId} = $1 AND ${O.outreachStatus} = 'Pending'`,
-    [programId]
+/**
+ * Queues the email sequence for a lead: the Edge Function picks the row up
+ * (step 0, due now) and sends Email 1. What the emails say about the student
+ * is copied here so all three agree. Returns false if the lead was already
+ * queued: the unique program_id guards against a double click or two people
+ * sending at once.
+ */
+export async function queueOutreach(lead: OutreachLead, poc: PocDetails): Promise<boolean> {
+  const rows = await mutate(
+    `INSERT INTO ${O.table} (
+       ${O.programId}, ${O.pocName}, ${O.pocDesignation}, ${O.pocEmail}, ${O.assignedTo},
+       ${O.studentName}, ${O.studentGrade}, ${O.schoolName},
+       ${O.outreachStatus}, ${O.step}, ${O.nextCheckAt}
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'In Progress', 0, NULL)
+     ON CONFLICT (${O.programId}) DO NOTHING
+     RETURNING ${O.programId}`,
+    [
+      lead.id,
+      poc.pocName,
+      poc.pocDesignation,
+      poc.pocEmail,
+      lead.assignedTo,
+      lead.studentName,
+      lead.grade,
+      lead.school,
+    ]
   );
+  return rows.length > 0;
 }
 
-export type StatusUpdateResult = "updated" | "not-found" | "out-of-order";
-
-/** Applies a status Make reported. Status only moves forward. */
-export async function updateOutreachStatus(
-  programId: string,
-  status: OutreachStatus
-): Promise<StatusUpdateResult> {
-  const updated = await mutate(
-    `UPDATE ${O.table}
-     SET ${O.outreachStatus} = $2, ${O.statusUpdatedAt} = now()
-     WHERE ${O.programId} = $1 AND ${O.outreachStatus} = ANY($3::text[])
+/**
+ * Deletes a queued row that the Edge Function never picked up (no thread, not
+ * being worked on), so Send can be tried again. A row the function claimed is
+ * left alone: Email 1 may have gone out. So is one the function marked Failed
+ * because Gmail timed out mid-send (it clears processing_at when it saves).
+ * Returns true if it was deleted.
+ */
+export async function releaseUnsentOutreach(programId: string): Promise<boolean> {
+  const rows = await mutate(
+    `DELETE FROM ${O.table}
+     WHERE ${O.programId} = $1 AND ${O.threadId} IS NULL AND ${O.processingAt} IS NULL
+       AND ${O.outreachStatus} = 'In Progress'
      RETURNING ${O.programId}`,
-    [programId, status, statusesThatMayMoveTo(status)]
+    [programId]
   );
-  if (updated.length > 0) return "updated";
+  return rows.length > 0;
+}
 
-  const exists = await mutate(`SELECT 1 FROM ${O.table} WHERE ${O.programId} = $1`, [programId]);
-  return exists.length > 0 ? "out-of-order" : "not-found";
+/**
+ * Stops a running sequence: no further email is sent. Returns false if it was
+ * not running (finished already, or never sent).
+ */
+export async function stopOutreach(programId: string): Promise<boolean> {
+  const rows = await mutate(
+    `UPDATE ${O.table}
+     SET ${O.outreachStatus} = 'Stopped', ${O.statusUpdatedAt} = now(), ${O.nextCheckAt} = NULL
+     WHERE ${O.programId} = $1 AND ${O.outreachStatus} = 'In Progress'
+     RETURNING ${O.programId}`,
+    [programId]
+  );
+  return rows.length > 0;
 }
 
 /** Makes the next page load read fresh data. */

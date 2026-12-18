@@ -7,6 +7,7 @@ import { pageCount } from "@/lib/pagination";
 import type { OutreachLead } from "@/lib/school-outreach";
 import {
   OUTREACH_ASSIGNEES,
+  OUTREACH_EMAIL_COUNT,
   OUTREACH_STATUSES,
   POC_MAX_LENGTH,
   sendBlockReason,
@@ -18,7 +19,11 @@ import {
 const STATUS_STYLES: Record<OutreachStatus, string> = {
   Pending: "bg-amber-100 text-amber-700",
   "In Progress": "bg-blue-100 text-blue-700",
-  Completed: "bg-green-100 text-green-700",
+  Replied: "bg-green-100 text-green-700",
+  Completed: "bg-gray-100 text-gray-700",
+  Bounced: "bg-red-100 text-red-700",
+  Failed: "bg-red-100 text-red-700",
+  Stopped: "bg-gray-100 text-gray-500",
 };
 
 // The same page size as the Unsubscribe List.
@@ -39,7 +44,8 @@ const PILL = "px-3 py-1.5 text-xs font-medium rounded-lg transition-colors";
 const PILL_ACTIVE = "bg-rise-green text-white";
 const PILL_IDLE = "bg-gray-100 text-rise-brown hover:bg-gray-200";
 
-const SENDING_OFF = "Sending is not set up yet (the Make webhook is not configured).";
+const SENDING_OFF =
+  "Sending is not set up yet (run scripts/school-outreach-sequence.sql and set SCHOOL_OUTREACH_FUNCTION_URL and SCHOOL_OUTREACH_FUNCTION_SECRET).";
 
 function formatDate(iso: string | null): string {
   if (!iso) return "—";
@@ -49,6 +55,23 @@ function formatDate(iso: string | null): string {
     month: "short",
     year: "numeric",
   });
+}
+
+/** One line under the status: where the sequence stands. */
+function progressNote(lead: OutreachLead): string | null {
+  switch (lead.status) {
+    case "In Progress":
+      if (lead.step === 0) return "Sending Email 1";
+      return lead.nextSendAt
+        ? `Email ${lead.step} of ${OUTREACH_EMAIL_COUNT} · next ${formatDate(lead.nextSendAt)}`
+        : `Email ${lead.step} of ${OUTREACH_EMAIL_COUNT} · watching for a reply`;
+    case "Replied":
+      return lead.repliedAt ? `on ${formatDate(lead.repliedAt)}` : null;
+    case "Completed":
+      return "No reply";
+    default:
+      return null;
+  }
 }
 
 function FilterPills<T extends string>({
@@ -149,7 +172,8 @@ function LeadRow({
 }) {
   const router = useRouter();
   const [sending, setSending] = useState(false);
-  // Set as soon as Make accepts the lead, before the page data refreshes.
+  const [stopping, setStopping] = useState(false);
+  // Set as soon as the lead is queued, before the page data refreshes.
   const [sentNow, setSentNow] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -163,7 +187,7 @@ function LeadRow({
   async function send() {
     if (blocked || sending) return;
     const confirmed = window.confirm(
-      `Start the outreach email sequence to ${poc.pocEmail.trim()} from ${lead.assignedTo}'s inbox?\n\nThis cannot be undone.`
+      `Start the ${OUTREACH_EMAIL_COUNT}-email outreach sequence to ${poc.pocEmail.trim()} from ${lead.assignedTo}'s inbox?\n\nEmail 1 goes out now; the follow-ups stop if they reply.`
     );
     if (!confirmed) return;
 
@@ -188,6 +212,29 @@ function LeadRow({
       setSending(false);
     }
   }
+
+  async function stop() {
+    if (stopping) return;
+    if (!window.confirm(`Stop the outreach to ${lead.pocEmail}? No further emails will be sent.`)) return;
+
+    setStopping(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/school-outreach/${encodeURIComponent(lead.id)}/stop`, { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(data.error ?? "Stopping failed. Try again.");
+        return;
+      }
+      router.refresh();
+    } catch {
+      setError("Stopping failed. Check your connection and try again.");
+    } finally {
+      setStopping(false);
+    }
+  }
+
+  const note = progressNote(lead);
 
   return (
     <tr className="border-b border-gray-50 hover:bg-rise-cream/40 transition-colors">
@@ -245,13 +292,26 @@ function LeadRow({
         </span>
       </td>
       <td className={`${TD} ${FIT}`}>
-        <span className={`px-2.5 py-1 text-xs font-medium rounded-md ${STATUS_STYLES[lead.status]}`}>
+        <span
+          title={lead.lastError ?? undefined}
+          className={`px-2.5 py-1 text-xs font-medium rounded-md ${STATUS_STYLES[lead.status]}`}
+        >
           {lead.status}
         </span>
+        {note && <div className={SUB}>{note}</div>}
       </td>
       <td className={`${TD} ${FIT}`}>
         <div className="flex items-center gap-1.5">
-          {sent ? (
+          {lead.status === "In Progress" ? (
+            <button
+              type="button"
+              onClick={stop}
+              disabled={stopping}
+              className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 text-rise-brown hover:bg-gray-200 transition-colors disabled:opacity-50"
+            >
+              {stopping ? "Stopping…" : "Stop"}
+            </button>
+          ) : sent ? (
             <span
               title={lead.sentAt ? `Sent ${formatDate(lead.sentAt)}` : "Sent"}
               className="px-3 py-1.5 text-xs font-medium text-rise-brown"
@@ -304,6 +364,8 @@ function LeadDetails({ lead, onClose }: { lead: OutreachLead; onClose: () => voi
     ["Their designation", lead.pocDesignation || "—"],
     ["Their email", lead.pocEmail || "—"],
     ["Outreach sent", formatDate(lead.sentAt)],
+    ["Progress", progressNote(lead) ?? (lead.step ? `Email ${lead.step} of ${OUTREACH_EMAIL_COUNT}` : "—")],
+    ...(lead.lastError ? ([["Last problem", lead.lastError]] as [string, string][]) : []),
   ];
 
   return (
@@ -441,12 +503,21 @@ export default function SchoolOutreachClient({
           value={assignee}
           onChange={resetting(setAssignee)}
         />
-        <FilterPills
-          label="Email Outreach Status"
-          options={OUTREACH_STATUSES}
-          value={status}
-          onChange={resetting(setStatus)}
-        />
+        <div className="flex items-center gap-2">
+          <span className="text-sm text-rise-brown">Email Outreach Status:</span>
+          <select
+            value={status}
+            onChange={(e) => resetting(setStatus)(e.target.value as OutreachStatus | "all")}
+            className="px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 bg-white text-rise-brown focus:outline-none focus:ring-2 focus:ring-rise-green/30"
+          >
+            <option value="all">All Statuses</option>
+            {OUTREACH_STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </div>
         <div className="flex items-center gap-2">
           <span className="text-sm text-rise-brown">Country:</span>
           <select

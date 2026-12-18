@@ -1,13 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   assignOutreachLead,
-  buildWebhookPayload,
   cleanCity,
   cleanCountry,
   gradeLabel,
   parsePocDetails,
   sendBlockReason,
-  statusesThatMayMoveTo,
 } from "./school-outreach-rules";
 
 describe("assignOutreachLead", () => {
@@ -45,14 +43,6 @@ describe("cleanCity", () => {
   it("blanks emails and pasted notes", () => {
     expect(cleanCity("someone@example.com")).toBe("");
     expect(cleanCity("need help in Extended Essay ".repeat(5))).toBe("");
-  });
-});
-
-describe("statusesThatMayMoveTo", () => {
-  it("lets status move forward or repeat, never backwards", () => {
-    expect(statusesThatMayMoveTo("Pending")).toEqual(["Pending"]);
-    expect(statusesThatMayMoveTo("In Progress")).toEqual(["Pending", "In Progress"]);
-    expect(statusesThatMayMoveTo("Completed")).toEqual(["Pending", "In Progress", "Completed"]);
   });
 });
 
@@ -120,39 +110,5 @@ describe("gradeLabel", () => {
     expect(gradeLabel("Gap Year")).toBe("Gap Year");
     expect(gradeLabel("JC1")).toBe("JC1");
     expect(gradeLabel(null)).toBe("");
-  });
-});
-
-describe("buildWebhookPayload", () => {
-  it("produces exactly the fields Make expects", () => {
-    const payload = buildWebhookPayload(
-      {
-        id: "P-1",
-        studentName: "Test Student",
-        school: "Test School",
-        grade: "Grade 11",
-        country: "India",
-        city: "Mumbai",
-        assignedTo: "Muskaan",
-      },
-      { pocName: "Rahul", pocDesignation: "Counselor", pocEmail: "rahul@school.edu" },
-      "https://portal.example/api/school-outreach/status"
-    );
-    expect(Object.keys(payload).sort()).toEqual(
-      [
-        "assignee",
-        "callbackUrl",
-        "city",
-        "country",
-        "grade",
-        "leadId",
-        "pocDesignation",
-        "pocEmail",
-        "pocName",
-        "school",
-        "studentName",
-      ].sort()
-    );
-    expect(payload).toMatchObject({ leadId: "P-1", assignee: "Muskaan", pocEmail: "rahul@school.edu" });
   });
 });

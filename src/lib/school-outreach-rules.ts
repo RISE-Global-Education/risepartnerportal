@@ -1,14 +1,31 @@
 // Pure rules for the School Counselor Outreach tab: who a lead is assigned to,
-// what the school counselor (POC) fields must hold before Send, how the
-// outreach status may move, and what is sent to the Make webhook.
+// what the school counselor (POC) fields must hold before Send, and the
+// outreach statuses. The emails themselves are sent by the Edge Function in
+// supabase/functions/school-outreach.
 // No database or network access, so all of it is unit tested.
 
 export const OUTREACH_ASSIGNEES = ["Nicki", "Muskaan"] as const;
 export type OutreachAssignee = (typeof OUTREACH_ASSIGNEES)[number];
 
-/** In order: outreach only ever moves forward through these. */
-export const OUTREACH_STATUSES = ["Pending", "In Progress", "Completed"] as const;
+/**
+ * Pending: not sent (no row). In Progress: the sequence is running. Replied,
+ * Bounced, Completed (no reply 14 days after Email 3) and Failed are set by the
+ * Edge Function; Stopped by the admin. The same list is in the table's CHECK
+ * (scripts/school-outreach-sequence.sql).
+ */
+export const OUTREACH_STATUSES = [
+  "Pending",
+  "In Progress",
+  "Replied",
+  "Completed",
+  "Bounced",
+  "Failed",
+  "Stopped",
+] as const;
 export type OutreachStatus = (typeof OUTREACH_STATUSES)[number];
+
+/** The sequence has this many emails. */
+export const OUTREACH_EMAIL_COUNT = 3;
 
 /** Text with whitespace runs collapsed and trimmed; "" for anything that is not a string. */
 export function cleanText(value: unknown): string {
@@ -50,8 +67,7 @@ const CITY_MAX_LENGTH = 60;
 /**
  * The parent's city, or "" when the field holds something else. Parents type
  * it freely, and some entries are an email address or a pasted note hundreds
- * of characters long. Those would stretch the table and reach Make as the
- * student's city, so they read as blank.
+ * of characters long. Those would stretch the table, so they read as blank.
  */
 export function cleanCity(raw: unknown): string {
   const city = cleanText(raw);
@@ -75,15 +91,6 @@ export function isOutreachAssignee(value: unknown): value is OutreachAssignee {
 
 export function isOutreachStatus(value: unknown): value is OutreachStatus {
   return OUTREACH_STATUSES.includes(value as OutreachStatus);
-}
-
-/**
- * The statuses a lead may be in for `target` to be applied: the same status
- * (a repeated callback is harmless) or any earlier one. Status never moves
- * backwards, so a late "In Progress" cannot undo "Completed".
- */
-export function statusesThatMayMoveTo(target: OutreachStatus): OutreachStatus[] {
-  return OUTREACH_STATUSES.slice(0, OUTREACH_STATUSES.indexOf(target) + 1);
 }
 
 // --------------------------------------------------------------- POC fields
@@ -149,49 +156,4 @@ export function gradeLabel(raw: unknown): string {
   const value = cleanText(raw);
   const match = /^(?:grade\s*)?(\d{1,2})(?:st|nd|rd|th)?(?:\s*grade)?$/i.exec(value);
   return match ? `Grade ${match[1]}` : value;
-}
-
-// ------------------------------------------------------------------ webhook
-
-/** The body posted to the Make webhook that runs the email sequence. Field names are agreed with Make. */
-export interface OutreachWebhookPayload {
-  leadId: string;
-  studentName: string;
-  school: string;
-  grade: string;
-  country: string;
-  city: string;
-  pocName: string;
-  pocDesignation: string;
-  pocEmail: string;
-  assignee: OutreachAssignee;
-  callbackUrl: string;
-}
-
-export function buildWebhookPayload(
-  lead: {
-    id: string;
-    studentName: string;
-    school: string;
-    grade: string;
-    country: string;
-    city: string;
-    assignedTo: OutreachAssignee;
-  },
-  poc: PocDetails,
-  callbackUrl: string
-): OutreachWebhookPayload {
-  return {
-    leadId: lead.id,
-    studentName: lead.studentName,
-    school: lead.school,
-    grade: lead.grade,
-    country: lead.country,
-    city: lead.city,
-    pocName: poc.pocName,
-    pocDesignation: poc.pocDesignation,
-    pocEmail: poc.pocEmail,
-    assignee: lead.assignedTo,
-    callbackUrl,
-  };
 }

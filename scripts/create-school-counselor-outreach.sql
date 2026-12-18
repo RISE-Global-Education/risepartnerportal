@@ -4,8 +4,11 @@
 -- The leads themselves are NOT stored here: the tab reads Direct students
 -- live from the LMS (programs.counselor_id = 'PR1125'). A row is written only
 -- when someone clicks Send, recording the school counselor (POC) the outreach
--- went to, whose inbox it was sent from, and the outreach status that Make
--- reports back. A program with no row here is Pending and has not been sent.
+-- went to, whose inbox it was sent from, and the outreach status. A program
+-- with no row here is Pending and has not been sent.
+--
+-- Then run school-outreach-sequence.sql, which adds the email sequence columns,
+-- the full status list and the pg_cron job.
 
 CREATE TABLE IF NOT EXISTS school_counselor_outreach (
   id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

@@ -1,23 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdmin } from "@/lib/admin-access";
 import {
-  claimOutreachSend,
   getSchoolOutreachLead,
+  isUnsubscribed,
   OutreachTableMissingError,
+  queueOutreach,
   refreshSchoolOutreach,
-  releaseOutreachSend,
+  releaseUnsentOutreach,
 } from "@/lib/school-outreach";
-import { buildWebhookPayload, parsePocDetails } from "@/lib/school-outreach-rules";
-import { getOutreachWebhookConfig, postOutreachWebhook } from "@/lib/school-outreach-webhook";
+import { isOutreachFunctionConfigured, sendFirstEmail } from "@/lib/school-outreach-function";
+import { parsePocDetails } from "@/lib/school-outreach-rules";
 
 // The ID only ever reaches SQL as a parameter, so this is a sanity bound, not a
 // safety check: a real program ID is short, printable text.
 const PROGRAM_ID = /^[\x21-\x7e]{1,100}$/;
 
+// Email 1 is sent while the admin waits (see sendFirstEmail's timeout).
+export const maxDuration = 60;
+
 /**
- * Sends a Direct lead's school counselor outreach: saves the POC the admin
- * entered, then hands the lead to the Make scenario that runs the email
- * sequence. Body: { pocName, pocDesignation, pocEmail }.
+ * Starts a Direct lead's school counselor outreach: saves the POC the admin
+ * entered, then has the school-outreach Edge Function send Email 1 right away.
+ * pg_cron sends Emails 2 and 3 later. Body: { pocName, pocDesignation, pocEmail }.
  *
  * The student's details are read from the database here, never taken from
  * the request, so only the three POC fields come from the browser.
@@ -28,11 +32,6 @@ export async function POST(
 ) {
   if (!isAdmin(req.cookies)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const config = getOutreachWebhookConfig();
-  if (!config) {
-    return NextResponse.json({ error: "Sending is not set up yet." }, { status: 503 });
   }
 
   const { programId } = await params;
@@ -49,6 +48,10 @@ export async function POST(
   const poc = parsePocDetails(body ?? {});
   if (!poc.ok) return NextResponse.json({ error: poc.error }, { status: 400 });
 
+  if (!isOutreachFunctionConfigured()) {
+    return NextResponse.json({ error: "Sending is not set up yet." }, { status: 503 });
+  }
+
   let lead;
   try {
     lead = await getSchoolOutreachLead(programId);
@@ -61,21 +64,34 @@ export async function POST(
   }
   if (!lead) return NextResponse.json({ error: "Student not found." }, { status: 404 });
 
-  // Claim first: the unique program_id stops a second send even if two
-  // requests arrive together. A failed webhook call releases the claim.
-  if (!(await claimOutreachSend(programId, poc.value, lead.assignedTo))) {
-    return NextResponse.json({ error: "Outreach was already sent for this student." }, { status: 409 });
-  }
-
-  const payload = buildWebhookPayload(lead, poc.value, config.callbackUrl);
-  if (!(await postOutreachWebhook(config.webhookUrl, payload))) {
-    await releaseOutreachSend(programId);
+  if (await isUnsubscribed(poc.value.pocEmail)) {
     return NextResponse.json(
-      { error: "The email sequence could not be started. Nothing was sent; try again." },
-      { status: 502 }
+      { error: "This counselor's email is on the Unsubscribe List." },
+      { status: 409 }
     );
   }
 
+  if (!(await queueOutreach(lead, poc.value))) {
+    return NextResponse.json({ error: "Outreach was already sent for this student." }, { status: 409 });
+  }
+
+  const result = await sendFirstEmail(programId);
+  if (result.status === "sent") {
+    refreshSchoolOutreach();
+    return NextResponse.json({ ok: true });
+  }
+
+  // "not_sent": the function already deleted the row. "unknown": delete it only
+  // if the function never picked it up; otherwise Email 1 may have gone out.
+  const retryable = result.status === "not_sent" || (await releaseUnsentOutreach(programId));
   refreshSchoolOutreach();
-  return NextResponse.json({ ok: true });
+  console.error(`[School outreach] Email 1 for ${programId}: ${result.status}: ${result.error}`);
+  return NextResponse.json(
+    {
+      error: retryable
+        ? `Email 1 was not sent: ${result.error} Try again.`
+        : `Email 1 may have gone out, but it could not be confirmed: ${result.error}`,
+    },
+    { status: 502 }
+  );
 }
