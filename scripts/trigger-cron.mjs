@@ -5,6 +5,7 @@
 // Usage:
 //   node scripts/trigger-cron.mjs generate "October 2026"   bill a month
 //   node scripts/trigger-cron.mjs reconcile                 match Drive files to bills
+//   node scripts/trigger-cron.mjs followups                 send the publication follow-up mails that are due
 //
 // Optional: --url https://your-portal-domain  (defaults to http://localhost:3000)
 //
@@ -12,9 +13,9 @@
 
 import { readFileSync, existsSync } from "node:fs";
 
-function loadEnvLocal() {
-  if (!existsSync(".env.local")) return;
-  for (const line of readFileSync(".env.local", "utf8").split(/\r?\n/)) {
+function loadEnvFile(file) {
+  if (!existsSync(file)) return;
+  for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
     const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/.exec(line);
     if (!match || process.env[match[1]] !== undefined) continue;
     process.env[match[1]] = match[2].replace(/^(['"])(.*)\1$/, "$2");
@@ -30,16 +31,18 @@ const [action, month] = positional;
 const routes = {
   generate: "/api/cron/generate-counselor-invoices",
   reconcile: "/api/cron/reconcile-counselor-invoices",
+  followups: "/api/cron/send-publication-followups",
 };
 if (!routes[action]) {
-  console.error('Usage: node scripts/trigger-cron.mjs generate "October 2026" | reconcile  [--url <portal url>]');
+  console.error('Usage: node scripts/trigger-cron.mjs generate "October 2026" | reconcile | followups  [--url <portal url>]');
   process.exit(1);
 }
 
-loadEnvLocal();
+loadEnvFile(".env.local");
+loadEnvFile(".env");
 const secret = process.env.CRON_WEBHOOK_SECRET;
 if (!secret) {
-  console.error("CRON_WEBHOOK_SECRET is not set in .env.local.");
+  console.error("CRON_WEBHOOK_SECRET is not set in .env.local or .env.");
   process.exit(1);
 }
 

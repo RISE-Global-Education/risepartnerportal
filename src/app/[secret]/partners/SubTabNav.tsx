@@ -10,6 +10,7 @@ export default function PartnersSubTabNav({ secret }: { secret: string }) {
     { label: "Search", href: `${base}/search` },
     { label: "Calls", href: `${base}/calls` },
     { label: "Unsubscribe List", href: `${base}/unsubscribed` },
+    { label: "Publications", href: `${base}/publications` },
   ];
 
   return (
