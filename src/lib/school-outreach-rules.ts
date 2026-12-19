@@ -157,3 +157,31 @@ export function gradeLabel(raw: unknown): string {
   const match = /^(?:grade\s*)?(\d{1,2})(?:st|nd|rd|th)?(?:\s*grade)?$/i.exec(value);
   return match ? `Grade ${match[1]}` : value;
 }
+
+/** An earlier outreach to the same counselor email, for another student. */
+export interface PriorOutreach {
+  studentName: string;
+  status: OutreachStatus;
+  /** When Send was clicked (ISO), or null if unknown. */
+  sentAt: string | null;
+}
+
+/** "26 Nov 2026" in IST, or "" for a missing or bad date. */
+function shortDate(iso: string | null): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  });
+}
+
+/** One line per earlier outreach: "Riya Shah · Replied · 3 Dec 2026". */
+export function priorOutreachLines(prior: PriorOutreach[]): string[] {
+  return prior.map((p) =>
+    [p.studentName || "Another student", p.status, shortDate(p.sentAt)].filter(Boolean).join(" · ")
+  );
+}
