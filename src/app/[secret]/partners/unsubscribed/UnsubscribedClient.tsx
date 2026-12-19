@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Pagination from "@/components/Pagination";
 import { RISE_POC_OPTIONS } from "@/lib/rise-pocs";
 import BulkUpload from "./BulkUpload";
 
@@ -139,74 +140,11 @@ export default function UnsubscribedClient({ secret }: { secret: string }) {
   }
 
   const csvHref = `/api/unsubscribes?${new URLSearchParams({ secret, format: "csv", q: query })}`;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const from = total === 0 ? 0 : (page - 1) * pageSize + 1;
-  const to = Math.min(page * pageSize, total);
-  const pageBtn =
-    "min-w-9 px-3 py-1.5 rounded-lg border text-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed";
-
   // Rendered both above and below the table so it is reachable without
   // scrolling through a 50-row page.
-  const pagination =
-    total > 0 ? (
-      <div className="flex flex-wrap items-center justify-between gap-3 my-3 text-sm">
-        <span className="text-rise-brown">
-          Showing {from}–{to} of {total}
-        </span>
-        {totalPages > 1 && (
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => setPage(1)}
-              disabled={page <= 1}
-              className={`${pageBtn} border-gray-200 text-rise-brown bg-white`}
-            >
-              « First
-            </button>
-            <button
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              disabled={page <= 1}
-              className={`${pageBtn} border-gray-200 text-rise-brown bg-white`}
-            >
-              Prev
-            </button>
-            {pageWindow(page, totalPages).map((p, i) =>
-              p === null ? (
-                <span key={`gap-${i}`} className="px-1 text-rise-brown">
-                  …
-                </span>
-              ) : (
-                <button
-                  key={p}
-                  onClick={() => setPage(p)}
-                  aria-current={p === page ? "page" : undefined}
-                  className={`${pageBtn} ${
-                    p === page
-                      ? "bg-rise-green text-white border-rise-green"
-                      : "border-gray-200 text-rise-brown bg-white hover:border-rise-green"
-                  }`}
-                >
-                  {p}
-                </button>
-              )
-            )}
-            <button
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              disabled={page >= totalPages}
-              className={`${pageBtn} border-gray-200 text-rise-brown bg-white`}
-            >
-              Next
-            </button>
-            <button
-              onClick={() => setPage(totalPages)}
-              disabled={page >= totalPages}
-              className={`${pageBtn} border-gray-200 text-rise-brown bg-white`}
-            >
-              Last »
-            </button>
-          </div>
-        )}
-      </div>
-    ) : null;
+  const pagination = (
+    <Pagination page={page} pageSize={pageSize} total={total} onPageChange={setPage} />
+  );
 
   return (
     <div className="mt-6">
@@ -434,17 +372,4 @@ export default function UnsubscribedClient({ secret }: { secret: string }) {
       )}
     </div>
   );
-}
-
-// Page numbers to show: first, last, and a window around the current page,
-// with null marking a gap ("…").
-function pageWindow(page: number, totalPages: number): (number | null)[] {
-  const keep = new Set([1, totalPages, page - 1, page, page + 1]);
-  const pages = [...keep].filter((p) => p >= 1 && p <= totalPages).sort((a, b) => a - b);
-  const out: (number | null)[] = [];
-  pages.forEach((p, i) => {
-    if (i > 0 && p - pages[i - 1] > 1) out.push(null);
-    out.push(p);
-  });
-  return out;
 }
