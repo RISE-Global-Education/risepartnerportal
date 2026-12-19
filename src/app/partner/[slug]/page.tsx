@@ -14,6 +14,8 @@ import PartnerLoginGate from "@/components/PartnerLoginGate";
 import PartnerTabs, { type PartnerTab } from "@/components/PartnerTabs";
 import InvoicesTab from "@/components/InvoicesTab";
 import { getInvoicesForCounselor } from "@/lib/counselor-invoices";
+import ConsultantFilter from "@/components/ConsultantFilter";
+import { filterByConsultant, requiresConsultantFilter } from "@/lib/consultant-filter";
 import { hasReferralRate } from "@/lib/referral-rate";
 
 export default async function PartnerPage({
@@ -21,10 +23,10 @@ export default async function PartnerPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; consultant?: string }>;
 }) {
   const { slug } = await params;
-  const { tab } = await searchParams;
+  const { tab, consultant } = await searchParams;
   const result = await getCounselorBySlug(slug);
 
   if (!result) {
@@ -67,7 +69,15 @@ export default async function PartnerPage({
   // Only the active tab's data is fetched.
   const isPipeline = activeTab === "pipeline";
 
-  const students = isPipeline ? await getStudentsForCounselor(counselor.counselorId) : [];
+  const allStudents = isPipeline ? await getStudentsForCounselor(counselor.counselorId) : [];
+
+  // Partners whose students have consultant emails: no students are shown
+  // until a consultant email, or "admin" for everyone, is entered. The CEO view
+  // always sees all. Filtering happens here on the server, so unmatched
+  // students never reach the browser.
+  const needsConsultant = !isCeoView && requiresConsultantFilter(allStudents);
+  const filtered = needsConsultant ? filterByConsultant(allStudents, consultant) : allStudents;
+  const students = filtered ?? [];
   const funnelCounts = computeFunnelCounts(students);
   const total = students.length;
 
@@ -116,8 +126,15 @@ export default async function PartnerPage({
               isCeoView={isCeoView}
               secret={process.env.DASHBOARD_SECRET!}
             />
-            <FunnelStats counts={funnelCounts} total={total} />
-            <StudentTable students={students} partnerSlug={slug} />
+            {needsConsultant && (
+              <ConsultantFilter value={consultant ?? ""} matched={filtered ? filtered.length : null} />
+            )}
+            {filtered && (
+              <>
+                <FunnelStats counts={funnelCounts} total={total} />
+                <StudentTable students={students} partnerSlug={slug} />
+              </>
+            )}
             {isCeoView && (
               <AddConversationForm
                 counselorId={counselor.counselorId}

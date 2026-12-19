@@ -16,6 +16,7 @@ export default function PartnersSubTabNav({
     { label: "Search", href: `${base}/search` },
     { label: "Calls", href: `${base}/calls` },
     { label: "Unsubscribe List", href: `${base}/unsubscribed` },
+    { label: "Publications", href: `${base}/publications` },
     // Admin (CEO) only; the page itself 404s for the team login too.
     ...(isAdmin ? [{ label: "School Counselor Outreach", href: `${base}/school-outreach` }] : []),
   ];

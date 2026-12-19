@@ -19,6 +19,12 @@ function getStageFromFollowUp(status: string | null): FunnelStage {
   return "Application"; // default for unknown statuses
 }
 
+// "Consultant Email" is a formula field, so it may arrive as a string or a list.
+function firstEmail(value: unknown): string {
+  const v = Array.isArray(value) ? value[0] : value;
+  return typeof v === "string" ? v.trim().toLowerCase() : "";
+}
+
 export async function getStudentsForCounselor(counselorId: string): Promise<Student[]> {
   const { discoveryCallIds, applicationIds } = await getCounselorStudentLinks(counselorId);
   const students: Student[] = [];
@@ -43,6 +49,7 @@ export async function getStudentsForCounselor(counselorId: string): Promise<Stud
             "Follow Up Status",
             "Created",
             "Last Modified",
+            "Consultant Email",
           ],
           filterByFormula: formula,
         }
@@ -66,6 +73,7 @@ export async function getStudentsForCounselor(counselorId: string): Promise<Stud
           followUpStatus: followUpStatus || null,
           dateEntered: getField<string>(record, "Created") || record.createdTime,
           source: "application",
+          consultantEmail: firstEmail(getField<unknown>(record, "Consultant Email")),
         });
       }
     }

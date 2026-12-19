@@ -36,6 +36,7 @@ export interface Student {
   followUpStatus: string | null;
   dateEntered: string; // ISO date string
   source: "discovery" | "application"; // which table they came from
+  consultantEmail?: string; // Application table "Consultant Email"; only some partners use it
 }
 
 export type ConversationIntent = "cold" | "neutral" | "warm";

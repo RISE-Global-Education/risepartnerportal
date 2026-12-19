@@ -24,6 +24,7 @@ export const TABLES = {
   mentorStatusHistory: "mentor_status_history",
   studentDetails: "student_details",
   parentDetails: "parent_details",
+  papersSubmitted: "papers_submitted",
 } as const;
 
 /**
@@ -169,4 +170,23 @@ export const FINAL_EVALUATION = {
   academicInstitution: "academic_institution",
   department: "department",
   submittedOn: "submitted_on",
+} as const;
+
+/**
+ * papers_submitted, one row per program. Only the columns the Publications tab
+ * shows are listed; the manuscript text, abstract and Drive ids stay out.
+ */
+export const PAPERS = {
+  id: "id", // uuid
+  fullName: "full_name",
+  researchTopic: "research_topic",
+  journal: "journal_for_publication",
+  publicationUrl: "publication_url",
+  status: "submission_status",
+  country: "country",
+  // The student's school counselor, as typed on the RISE submission form.
+  // May hold the literal text "NA" and is empty on white-label rows.
+  counselorName: "school_counselor_name",
+  counselorEmail: "school_counselor_email",
+  updatedAt: "updated_at",
 } as const;
