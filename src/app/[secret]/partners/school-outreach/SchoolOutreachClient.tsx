@@ -17,6 +17,7 @@ import {
   type OutreachAssignee,
   type OutreachStatus,
   type PocDetails,
+  type PriorOutreach,
 } from "@/lib/school-outreach-rules";
 
 const STATUS_STYLES: Record<OutreachStatus, string> = {
@@ -246,6 +247,8 @@ function LeadRow({
   const [sentNow, setSentNow] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<"send" | "stop" | null>(null);
+  // Earlier outreach to this counselor, shown before sending again.
+  const [priorOutreach, setPriorOutreach] = useState<PriorOutreach[] | null>(null);
 
   const sent = lead.sentAt !== null || sentNow;
   const blocked = sendBlockReason({ ...poc, sent }) ?? (sendingEnabled ? null : SENDING_OFF);
@@ -261,11 +264,13 @@ function LeadRow({
   const content = draft?.base === base ? draft.content : baseContent;
   const update = (field: keyof PocDetails) => (value: string) => {
     setError(null);
+    setPriorOutreach(null);
     onPocChange({ ...poc, [field]: value });
   };
 
   // The popup stays open until Email 1 is out, so a failure does not lose the edits.
-  async function send() {
+  // `confirmPriorOutreach` is set once the admin has seen the earlier outreach.
+  async function send(confirmPriorOutreach = false) {
     if (blocked || sending) return;
     setSending(true);
     setError(null);
@@ -273,15 +278,20 @@ function LeadRow({
       const res = await fetch(`/api/school-outreach/${encodeURIComponent(lead.id)}/send`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...poc, content }),
+        body: JSON.stringify({ ...poc, content, confirmPriorOutreach }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { error?: string; priorOutreach?: PriorOutreach[] };
+      if (res.status === 409 && Array.isArray(data.priorOutreach) && data.priorOutreach.length > 0) {
+        setPriorOutreach(data.priorOutreach);
+        return;
+      }
       if (!res.ok) {
         setError(data.error ?? "Sending failed. Try again.");
         // The lead may be queued or Failed now; show what was recorded.
         router.refresh();
         return;
       }
+      setPriorOutreach(null);
       setConfirming(null);
       setSentNow(true);
       router.refresh();
@@ -436,8 +446,13 @@ function LeadRow({
             sending={sending}
             sent={sent}
             error={error}
-            onSend={send}
-            onClose={() => setConfirming(null)}
+            priorOutreach={priorOutreach}
+            onSend={() => send()}
+            onSendAnyway={() => send(true)}
+            onClose={() => {
+              setPriorOutreach(null);
+              setConfirming(null);
+            }}
           />
         )}
         {confirming === "stop" && (

@@ -5,6 +5,7 @@ import {
   cleanCountry,
   gradeLabel,
   parsePocDetails,
+  priorOutreachLines,
   sendBlockReason,
 } from "./school-outreach-rules";
 
@@ -110,5 +111,22 @@ describe("gradeLabel", () => {
     expect(gradeLabel("Gap Year")).toBe("Gap Year");
     expect(gradeLabel("JC1")).toBe("JC1");
     expect(gradeLabel(null)).toBe("");
+  });
+});
+
+describe("priorOutreachLines", () => {
+  it("names the student, status and Send date in IST", () => {
+    expect(
+      priorOutreachLines([{ studentName: "Riya Shah", status: "Replied", sentAt: "2026-12-02T20:00:00Z" }])
+    ).toEqual(["Riya Shah · Replied · 3 Dec 2026"]);
+  });
+
+  it("copes with a missing name or date", () => {
+    expect(priorOutreachLines([{ studentName: "", status: "In Progress", sentAt: null }])).toEqual([
+      "Another student · In Progress",
+    ]);
+    expect(priorOutreachLines([{ studentName: "A", status: "Stopped", sentAt: "not a date" }])).toEqual([
+      "A · Stopped",
+    ]);
   });
 });

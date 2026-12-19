@@ -7,6 +7,7 @@ import {
   parseContent,
   type EmailContent,
 } from "../../../../../supabase/functions/school-outreach/email";
+import { priorOutreachLines, type PriorOutreach } from "@/lib/school-outreach-rules";
 import RichEmailEditor from "./RichEmailEditor";
 
 const INPUT =
@@ -59,7 +60,9 @@ export default function EmailReviewDialog({
   sending,
   sent,
   error,
+  priorOutreach,
   onSend,
+  onSendAnyway,
   onClose,
 }: {
   studentName: string;
@@ -74,7 +77,10 @@ export default function EmailReviewDialog({
   /** The lead is already queued, so there is nothing left to send. */
   sent: boolean;
   error: string | null;
+  /** Earlier outreach to this counselor for other students; the admin must confirm before sending again. */
+  priorOutreach: PriorOutreach[] | null;
   onSend: () => void;
+  onSendAnyway: () => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -229,6 +235,36 @@ export default function EmailReviewDialog({
       </div>
 
       <footer className="px-6 py-4 border-t border-gray-100">
+        {priorOutreach && priorOutreach.length > 0 && (
+          <div role="alert" className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <p className="font-semibold">This counselor has already been contacted</p>
+            <p className="mt-0.5">{toEmail} was emailed through this outreach for:</p>
+            <ul className="mt-1 list-disc pl-5">
+              {priorOutreachLines(priorOutreach).map((line, i) => (
+                <li key={i}>{line}</li>
+              ))}
+            </ul>
+            <p className="mt-2">Sending now starts another 3-email sequence to the same person.</p>
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={sending}
+                className={`${BUTTON} bg-white text-rise-brown border border-amber-300 hover:bg-amber-100`}
+              >
+                Don&apos;t send
+              </button>
+              <button
+                type="button"
+                onClick={onSendAnyway}
+                disabled={locked || problem !== null}
+                className={`${BUTTON} bg-amber-600 text-white hover:bg-amber-700`}
+              >
+                {sending ? "Sending…" : "Send anyway"}
+              </button>
+            </div>
+          </div>
+        )}
         {(error ?? problem) && (
           <p role="alert" className="mb-2 text-sm text-red-600">
             {error ?? problem}
@@ -251,7 +287,7 @@ export default function EmailReviewDialog({
             <button
               type="button"
               onClick={onSend}
-              disabled={locked || problem !== null}
+              disabled={locked || problem !== null || (priorOutreach?.length ?? 0) > 0}
               className={`${BUTTON} bg-rise-green text-white hover:bg-rise-green/90`}
             >
               {sending ? "Sending…" : "Send Email 1 now"}
