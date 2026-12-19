@@ -200,7 +200,9 @@ function PocField({
   type?: "text" | "email";
   wide?: boolean;
 }) {
-  const width = wide ? "w-40" : "w-24";
+  // Wide enough that a typical name, title ("Head of College Counselling")
+  // or email shows whole; anything longer is still on hover.
+  const width = wide ? "w-56" : "w-40";
   if (locked) {
     return (
       <div title={value} className={`${width} px-2.5 py-1.5 text-xs text-rise-black truncate`}>
@@ -373,7 +375,7 @@ function LeadRow({
           type="email"
           wide
         />
-        {error && <p className="mt-1 w-40 text-xs text-red-600 whitespace-normal">{error}</p>}
+        {error && <p className="mt-1 w-56 text-xs text-red-600 whitespace-normal">{error}</p>}
       </td>
       <td className={`${TD} ${FIT}`}>
         <span className="px-2.5 py-1 text-xs bg-rise-green/10 text-rise-green rounded-md font-medium">
@@ -673,7 +675,7 @@ export default function SchoolOutreachClient({
               <th className={`${TH} ${FIT}`} title="The counselor at the student's school (POC)">
                 School Counselor
               </th>
-              <th className={TH_WRAP}>Counselor Designation</th>
+              <th className={`${TH} ${FIT}`}>Counselor Designation</th>
               <th className={`${TH} ${FIT}`}>Counselor Email</th>
               <th className={`${TH} ${FIT}`}>Assigned To</th>
               <th className={`${TH_WRAP} min-w-30`}>Email Outreach Status</th>
