@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { buildEmail1, buildFollowUp, followUpSubject, hasPlaceholder } from "@/lib/publication-email-content";
 
@@ -68,6 +68,94 @@ const SELECT =
 function uniqueSorted(values: (string | null)[]): string[] {
   return [...new Set(values.filter((v): v is string => !!v))].sort((x, y) => x.localeCompare(y));
 }
+
+interface PickerOption {
+  value: string;
+  label: string;
+}
+
+/**
+ * Filter dropdown. A native <select> is as wide as its longest option and cannot be
+ * positioned, so long names ran off the page. This opens a panel with full labels that wrap:
+ * under its own button, or with `wide` (the journal list) centered in the filter card.
+ */
+function FilterPicker({
+  label,
+  value,
+  options,
+  onChange,
+  wide = false,
+}: {
+  label: string;
+  value: string;
+  options: PickerOption[];
+  onChange: (v: string) => void;
+  wide?: boolean;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setIsOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setIsOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [isOpen]);
+
+  const pick = (v: string) => {
+    onChange(v);
+    setIsOpen(false);
+  };
+  const top = (wrapRef.current?.offsetTop ?? 0) + (wrapRef.current?.offsetHeight ?? 0) + 6;
+  const itemClass = (active: boolean) =>
+    `block w-full text-left px-3 py-2 text-sm hover:bg-gray-50 ${active ? "bg-gray-100 font-medium" : ""}`;
+  const shown = options.find((o) => o.value === value)?.label ?? options[0]?.label ?? "";
+
+  return (
+    // Wide (journal) panels center in the filter card, so that wrapper must not be positioned;
+    // the others are `relative` and open right under their own button.
+    <div ref={wrapRef} className={`max-w-[220px] ${wide ? "" : "relative"}`}>
+      <button
+        type="button"
+        aria-label={label}
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen((o) => !o)}
+        className={`${SELECT} w-full flex items-center justify-between gap-2 text-left`}
+      >
+        <span className="truncate">{shown}</span>
+        <span aria-hidden className="text-xs text-rise-brown">▾</span>
+      </button>
+      {isOpen && (
+        <div
+          style={wide ? { top } : undefined}
+          className={`absolute z-30 max-h-72 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg ${
+            wide
+              ? "left-1/2 -translate-x-1/2 w-[min(40rem,calc(100%-2rem))]"
+              : "left-0 top-full mt-1.5 w-max min-w-full max-w-[22rem]"
+          }`}
+        >
+          {options.map((o) => (
+            <button key={o.value} type="button" onClick={() => pick(o.value)} className={itemClass(o.value === value)}>
+              {o.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const asOptions = (all: string, values: string[]): PickerOption[] => [
+  { value: "", label: all },
+  ...values.map((v) => ({ value: v, label: v })),
+];
 
 /** Page numbers to show: first, last, and a window around the current page. */
 function pageList(current: number, total: number): (number | "gap")[] {
@@ -172,7 +260,7 @@ export default function PublicationsClient({
           counselors, and only test sequences are followed up.
         </div>
       )}
-      <div className="bg-white rounded-xl border border-gray-200 p-4 mb-4 space-y-3">
+      <div className="relative bg-white rounded-xl border border-gray-200 p-4 mb-4 space-y-3">
         <div className="flex flex-wrap gap-3">
           <input
             value={search}
@@ -180,53 +268,43 @@ export default function PublicationsClient({
             placeholder="Search student, topic, journal or counselor"
             className="flex-1 min-w-[240px] px-3 py-2 rounded-lg border border-gray-200 text-sm focus:border-rise-green focus:outline-none"
           />
-          <select value={status} onChange={(e) => change(setStatus)(e.target.value)} className={SELECT} aria-label="Status">
-            <option value="">All statuses</option>
-            {statuses.map((v) => (
-              <option key={v} value={v}>{v}</option>
-            ))}
-          </select>
-          <select value={journal} onChange={(e) => change(setJournal)(e.target.value)} className={`${SELECT} max-w-[220px]`} aria-label="Journal">
-            <option value="">All journals</option>
-            {journals.map((v) => (
-              <option key={v} value={v}>{v}</option>
-            ))}
-          </select>
-          <select
+          <FilterPicker label="Status" value={status} options={asOptions("All statuses", statuses)} onChange={change(setStatus)} />
+          <FilterPicker label="Journal" value={journal} options={asOptions("All journals", journals)} onChange={change(setJournal)} wide />
+          <FilterPicker
+            label="Sender"
             value={sender}
-            onChange={(e) => change(setSender)(e.target.value as "" | "Nicki" | "Muskaan")}
-            className={SELECT}
-            aria-label="Sender"
-          >
-            <option value="">Any sender</option>
-            <option value="Nicki">From Nicki (US / UK / Canada)</option>
-            <option value="Muskaan">From Muskaan (other countries)</option>
-          </select>
-          <select
+            onChange={(v) => change(setSender)(v as "" | "Nicki" | "Muskaan")}
+            options={[
+              { value: "", label: "Any sender" },
+              { value: "Nicki", label: "From Nicki (US / UK / Canada)" },
+              { value: "Muskaan", label: "From Muskaan (other countries)" },
+            ]}
+          />
+          <FilterPicker
+            label="Outreach"
             value={outreachFilter}
-            onChange={(e) => change(setOutreachFilter)(e.target.value)}
-            className={SELECT}
-            aria-label="Outreach"
-          >
-            <option value="">Any outreach status</option>
-            {OUTREACH_FILTERS.map((v) => (
-              <option key={v} value={v}>{v}</option>
-            ))}
-          </select>
-          <select
+            options={asOptions("Any outreach status", [...OUTREACH_FILTERS])}
+            onChange={change(setOutreachFilter)}
+          />
+          <FilterPicker
+            label="Counselor email"
             value={counselor}
-            onChange={(e) => change(setCounselor)(e.target.value as "" | "with" | "without")}
-            className={SELECT}
-            aria-label="Counselor email"
-          >
-            <option value="">Any counselor email</option>
-            <option value="with">Has counselor email</option>
-            <option value="without">No counselor email</option>
-          </select>
-          <select value={sort} onChange={(e) => setSort(e.target.value as "recent" | "student")} className={SELECT} aria-label="Sort">
-            <option value="recent">Recently updated</option>
-            <option value="student">Student A–Z</option>
-          </select>
+            onChange={(v) => change(setCounselor)(v as "" | "with" | "without")}
+            options={[
+              { value: "", label: "Any counselor email" },
+              { value: "with", label: "Has counselor email" },
+              { value: "without", label: "No counselor email" },
+            ]}
+          />
+          <FilterPicker
+            label="Sort"
+            value={sort}
+            onChange={(v) => setSort(v as "recent" | "student")}
+            options={[
+              { value: "recent", label: "Recently updated" },
+              { value: "student", label: "Student A–Z" },
+            ]}
+          />
         </div>
         <div className="flex items-center justify-between text-sm text-rise-brown">
           <span>
