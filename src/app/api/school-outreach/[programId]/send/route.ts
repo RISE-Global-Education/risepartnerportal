@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdmin } from "@/lib/admin-access";
 import {
+  findPriorOutreach,
   getSchoolOutreachLead,
   isUnsubscribed,
   OutreachTableMissingError,
@@ -22,7 +23,9 @@ export const maxDuration = 60;
 /**
  * Starts a Direct lead's school counselor outreach: saves the POC the admin
  * entered and the emails they approved, then has the school-outreach Edge Function send Email 1 right away.
- * pg_cron sends Emails 2 and 3 later. Body: { pocName, pocDesignation, pocEmail, content: { subject, emails, gapDays } }.
+ * pg_cron sends Emails 2 and 3 later. Body: { pocName, pocDesignation, pocEmail, content: { subject, emails, gapDays }, confirmPriorOutreach? }.
+ * If the POC email was already used for another student, answers 409 with
+ * `priorOutreach` and queues nothing, until resent with confirmPriorOutreach: true.
  *
  * The student's details are read from the database here, never taken from
  * the request, so only the POC fields and the emails come from the browser.
@@ -72,6 +75,18 @@ export async function POST(
       { error: "This counselor's email is on the Unsubscribe List." },
       { status: 409 }
     );
+  }
+
+  // A counselor already emailed for another student is not emailed again
+  // unless the admin has seen the earlier outreach and confirmed.
+  if (body.confirmPriorOutreach !== true) {
+    const priorOutreach = await findPriorOutreach(poc.value.pocEmail, programId);
+    if (priorOutreach.length > 0) {
+      return NextResponse.json(
+        { error: "This counselor has already been contacted.", priorOutreach },
+        { status: 409 }
+      );
+    }
   }
 
   let queued;

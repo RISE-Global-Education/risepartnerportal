@@ -19,6 +19,7 @@ import {
   type OutreachAssignee,
   type OutreachStatus,
   type PocDetails,
+  type PriorOutreach,
 } from "./school-outreach-rules";
 import type { EmailContent } from "../../supabase/functions/school-outreach/email";
 
@@ -228,6 +229,28 @@ export async function isUnsubscribed(email: string): Promise<boolean> {
     [email]
   );
   return rows.length > 0;
+}
+
+/**
+ * Earlier outreach to the same counselor email for other students, newest
+ * first (case ignored). A school that sends several students in a short span
+ * would otherwise have its counselor emailed once per student, so Send asks
+ * the admin to confirm when this is not empty. Read fresh (uncached).
+ */
+export async function findPriorOutreach(pocEmail: string, programId: string): Promise<PriorOutreach[]> {
+  const rows = await mutate<{ student_name: unknown; outreach_status: unknown; sent_at: unknown }>(
+    `SELECT ${O.studentName} AS student_name, ${O.outreachStatus} AS outreach_status, ${O.sentAt} AS sent_at
+     FROM ${O.table}
+     WHERE lower(${O.pocEmail}) = lower($1) AND ${O.programId} <> $2
+     ORDER BY ${O.sentAt} DESC NULLS LAST
+     LIMIT 5`,
+    [pocEmail, programId]
+  );
+  return rows.map((row) => ({
+    studentName: cleanText(row.student_name),
+    status: isOutreachStatus(row.outreach_status) ? row.outreach_status : "In Progress",
+    sentAt: toIso(row.sent_at),
+  }));
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   type OutreachAssignee,
   type OutreachStatus,
   type PocDetails,
+  type PriorOutreach,
 } from "@/lib/school-outreach-rules";
 
 const STATUS_STYLES: Record<OutreachStatus, string> = {
@@ -199,7 +200,9 @@ function PocField({
   type?: "text" | "email";
   wide?: boolean;
 }) {
-  const width = wide ? "w-40" : "w-24";
+  // Wide enough that a typical name, title ("Head of College Counselling")
+  // or email shows whole; anything longer is still on hover.
+  const width = wide ? "w-56" : "w-40";
   if (locked) {
     return (
       <div title={value} className={`${width} px-2.5 py-1.5 text-xs text-rise-black truncate`}>
@@ -246,6 +249,8 @@ function LeadRow({
   const [sentNow, setSentNow] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<"send" | "stop" | null>(null);
+  // Earlier outreach to this counselor, shown before sending again.
+  const [priorOutreach, setPriorOutreach] = useState<PriorOutreach[] | null>(null);
 
   const sent = lead.sentAt !== null || sentNow;
   const blocked = sendBlockReason({ ...poc, sent }) ?? (sendingEnabled ? null : SENDING_OFF);
@@ -261,11 +266,13 @@ function LeadRow({
   const content = draft?.base === base ? draft.content : baseContent;
   const update = (field: keyof PocDetails) => (value: string) => {
     setError(null);
+    setPriorOutreach(null);
     onPocChange({ ...poc, [field]: value });
   };
 
   // The popup stays open until Email 1 is out, so a failure does not lose the edits.
-  async function send() {
+  // `confirmPriorOutreach` is set once the admin has seen the earlier outreach.
+  async function send(confirmPriorOutreach = false) {
     if (blocked || sending) return;
     setSending(true);
     setError(null);
@@ -273,15 +280,20 @@ function LeadRow({
       const res = await fetch(`/api/school-outreach/${encodeURIComponent(lead.id)}/send`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...poc, content }),
+        body: JSON.stringify({ ...poc, content, confirmPriorOutreach }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { error?: string; priorOutreach?: PriorOutreach[] };
+      if (res.status === 409 && Array.isArray(data.priorOutreach) && data.priorOutreach.length > 0) {
+        setPriorOutreach(data.priorOutreach);
+        return;
+      }
       if (!res.ok) {
         setError(data.error ?? "Sending failed. Try again.");
         // The lead may be queued or Failed now; show what was recorded.
         router.refresh();
         return;
       }
+      setPriorOutreach(null);
       setConfirming(null);
       setSentNow(true);
       router.refresh();
@@ -363,7 +375,7 @@ function LeadRow({
           type="email"
           wide
         />
-        {error && <p className="mt-1 w-40 text-xs text-red-600 whitespace-normal">{error}</p>}
+        {error && <p className="mt-1 w-56 text-xs text-red-600 whitespace-normal">{error}</p>}
       </td>
       <td className={`${TD} ${FIT}`}>
         <span className="px-2.5 py-1 text-xs bg-rise-green/10 text-rise-green rounded-md font-medium">
@@ -436,8 +448,13 @@ function LeadRow({
             sending={sending}
             sent={sent}
             error={error}
-            onSend={send}
-            onClose={() => setConfirming(null)}
+            priorOutreach={priorOutreach}
+            onSend={() => send()}
+            onSendAnyway={() => send(true)}
+            onClose={() => {
+              setPriorOutreach(null);
+              setConfirming(null);
+            }}
           />
         )}
         {confirming === "stop" && (
@@ -658,7 +675,7 @@ export default function SchoolOutreachClient({
               <th className={`${TH} ${FIT}`} title="The counselor at the student's school (POC)">
                 School Counselor
               </th>
-              <th className={TH_WRAP}>Counselor Designation</th>
+              <th className={`${TH} ${FIT}`}>Counselor Designation</th>
               <th className={`${TH} ${FIT}`}>Counselor Email</th>
               <th className={`${TH} ${FIT}`}>Assigned To</th>
               <th className={`${TH_WRAP} min-w-30`}>Email Outreach Status</th>
