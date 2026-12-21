@@ -44,6 +44,11 @@ export interface Mentor {
   active: boolean;
   /** False for a mentor profile that has no mentor_details row. */
   hasDetails: boolean;
+  /** Why the mentor was last marked inactive; null when active or no reason was given. */
+  inactiveReason: string | null;
+  /** Who marked them inactive and on what day (YYYY-MM-DD, IST); null when active. */
+  inactiveBy: string | null;
+  inactiveOn: string | null;
 }
 
 interface MentorRow {
@@ -64,9 +69,13 @@ interface MentorRow {
   resume_filename: string | null;
   is_active: boolean | null;
   has_details: boolean | null;
+  inactive_reason: string | null;
+  inactive_by: string | null;
+  inactive_on: string | null;
 }
 
 const D = MENTOR_DETAILS;
+const H = MENTOR_STATUS_HISTORY;
 
 // Every column is named explicitly. mentor_details also holds bank, passport
 // and address data, which must never be selected here.
@@ -87,9 +96,21 @@ const SELECT_MENTORS = `
          d.${D.resumeUrl}            AS resume_url,
          d.${D.resumeFilename}       AS resume_filename,
          COALESCE(d.${D.isActive}, true) AS is_active,
-         (d.${D.profileId} IS NOT NULL)  AS has_details
+         (d.${D.profileId} IS NOT NULL)  AS has_details,
+         h.${H.reason}               AS inactive_reason,
+         h.${H.changedBy}            AS inactive_by,
+         to_char(h.${H.changedAt} AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS inactive_on
     FROM ${TABLES.profiles} p
     LEFT JOIN ${TABLES.mentorDetails} d ON d.${D.profileId} = p.${PROFILES.id}
+    LEFT JOIN LATERAL (
+      SELECT x.${H.reason}, x.${H.changedBy}, x.${H.changedAt}
+        FROM ${TABLES.mentorStatusHistory} x
+       WHERE x.${H.profileId} = p.${PROFILES.id}
+         AND x.${H.isActive} = false
+         AND NOT COALESCE(d.${D.isActive}, true)
+       ORDER BY x.${H.changedAt} DESC, x.id DESC
+       LIMIT 1
+    ) h ON true
    WHERE p.${PROFILES.role} = $1`;
 
 /** numeric comes back from pg as a string like "65.0"; show it as "65 USD". */
@@ -118,6 +139,9 @@ function toMentor(row: MentorRow): Mentor {
     resumeFilename: toStr(row.resume_filename),
     active: toBool(row.is_active) !== false,
     hasDetails: toBool(row.has_details) === true,
+    inactiveReason: toStr(row.inactive_reason),
+    inactiveBy: toStr(row.inactive_by),
+    inactiveOn: toStr(row.inactive_on),
   };
 }
 

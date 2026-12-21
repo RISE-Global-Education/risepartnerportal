@@ -106,6 +106,7 @@ export const MENTOR_STATUS_HISTORY = {
   isActive: "is_active", // the status it was changed TO
   changedBy: "changed_by",
   reason: "reason",
+  changedAt: "changed_at",
 } as const;
 
 export const MEETINGS = {
