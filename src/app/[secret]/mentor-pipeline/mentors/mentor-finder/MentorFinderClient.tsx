@@ -165,6 +165,22 @@ function DetailPopup({
           </p>
         )}
 
+        {!mentor.active && (
+          <div className="mb-4 text-sm bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+            <p className="text-xs text-rise-brown font-medium uppercase tracking-wide mb-0.5">Reason for inactive</p>
+            <p className="text-rise-black whitespace-pre-wrap">
+              {mentor.inactiveReason ?? <span className="text-gray-400">No reason given</span>}
+            </p>
+            {(mentor.inactiveBy || mentor.inactiveOn) && (
+              <p className="mt-1 text-xs text-rise-brown">
+                {[mentor.inactiveBy && `Marked by ${mentor.inactiveBy}`, mentor.inactiveOn && `on ${mentor.inactiveOn}`]
+                  .filter(Boolean)
+                  .join(" ")}
+              </p>
+            )}
+          </div>
+        )}
+
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
           <div>
             <dt className="text-xs text-rise-brown font-medium uppercase tracking-wide mb-0.5">Mentor ID</dt>
@@ -463,13 +479,16 @@ export default function MentorFinderClient({
               <th className="px-4 py-3 text-left font-medium whitespace-nowrap">Research Areas</th>
               <th className="px-4 py-3 text-left font-medium whitespace-nowrap">Rate</th>
               <th className="px-4 py-3 text-left font-medium whitespace-nowrap">Resume</th>
+              {tab === "inactive" && (
+                <th className="px-4 py-3 text-left font-medium whitespace-nowrap">Reason</th>
+              )}
               <th className="px-4 py-3"></th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={7} className="px-4 py-6 text-center text-rise-brown">
+                <td colSpan={tab === "inactive" ? 8 : 7} className="px-4 py-6 text-center text-rise-brown">
                   No {tab} mentors found.
                 </td>
               </tr>
@@ -514,6 +533,14 @@ export default function MentorFinderClient({
                       <span className="text-gray-300">—</span>
                     )}
                   </td>
+                  {tab === "inactive" && (
+                    <td
+                      className="px-4 py-3 text-rise-brown max-w-[260px] truncate"
+                      title={m.inactiveReason ?? undefined}
+                    >
+                      {m.inactiveReason ?? <span className="text-gray-300">—</span>}
+                    </td>
+                  )}
                   <td className="px-4 py-3 text-right whitespace-nowrap">
                     {canChangeStatus && (
                       <button
