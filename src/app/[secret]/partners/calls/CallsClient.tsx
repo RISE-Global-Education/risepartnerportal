@@ -69,6 +69,43 @@ export default function CallsClient({
   const [capacitySort, setCapacitySort] = useState<"asc" | "desc" | null>(null);
   const [dateSort, setDateSort] = useState<"asc" | "desc" | null>(null);
 
+  const [exporting, setExporting] = useState(false);
+
+  const isFiltered =
+    selectedPoc !== "all" ||
+    selectedType !== "all" ||
+    selectedCountry !== "all" ||
+    recencyFilter !== "all" ||
+    query.trim() !== "";
+
+  // With no filter on, every partner is exported, Rejected and Unqualified
+  // included, though the table hides those.
+  async function handleExport() {
+    setExporting(true);
+    try {
+      const res = await fetch("/api/partners/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          isFiltered ? { counselorIds: filtered.map((p) => p.counselorId) } : {}
+        ),
+      });
+      if (!res.ok) throw new Error("Export failed");
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download =
+        res.headers.get("Content-Disposition")?.match(/filename="(.+)"/)?.[1] ??
+        "counselors-export-all.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      alert("Failed to export. Please try again.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   function toggleCapacitySort() {
     setDateSort(null);
     setCapacitySort((prev) =>
@@ -161,13 +198,23 @@ export default function CallsClient({
 
   return (
     <div>
-      <input
-        type="text"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        placeholder="Search by partner, contact, or RISE POC..."
-        className="w-full px-4 py-2.5 mb-4 text-sm rounded-lg border border-gray-200 focus:border-rise-green focus:outline-none bg-white text-rise-black placeholder:text-rise-brown/50"
-      />
+      <div className="flex gap-3 mb-4">
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search by partner, contact, or RISE POC..."
+          className="flex-1 px-4 py-2.5 text-sm rounded-lg border border-gray-200 focus:border-rise-green focus:outline-none bg-white text-rise-black placeholder:text-rise-brown/50"
+        />
+        <button
+          type="button"
+          onClick={handleExport}
+          disabled={exporting || (isFiltered && filtered.length === 0)}
+          className="px-4 py-2.5 text-sm font-medium rounded-lg bg-rise-green text-white whitespace-nowrap transition-opacity hover:opacity-90 disabled:opacity-60 disabled:cursor-wait"
+        >
+          {exporting ? "Exporting…" : isFiltered ? "Export Filtered" : "Export All"}
+        </button>
+      </div>
       <div className="flex items-center justify-between mb-3">
         <p className="text-sm text-rise-brown">
           {filtered.length} partner{filtered.length !== 1 ? "s" : ""}
